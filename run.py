@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """
-Run the Multi-Agent Supervisor workflow.
+Run the Multi-Agent Supervisor workflow — with any provider.
 
 Usage:
-    python run.py "Write a detailed analysis of our Q2 metrics and suggest improvements"
-    python run.py --task "research.txt" "Generate a summary of the latest LLM papers"
+    # Anthropic (default)
+    python run.py "Write a detailed analysis of our Q2 metrics"
 
-Examples:
-    python run.py "Write a customer-facing release notes summary from these git logs"
-    python run.py "Analyze the data/ folder and produce a markdown report"
+    # DeepSeek
+    export DEEPSEEK_API_KEY="sk-..."
+    python run.py --provider deepseek "Analyze this dataset"
+
+    # OpenAI
+    export OPENAI_API_KEY="sk-..."
+    python run.py --provider openai "Summarize these documents"
+
+    # Any OpenAI-compatible API (local LLM, etc.)
+    python run.py --provider openai --base-url http://localhost:8000/v1 "Hello"
 """
 
 import argparse
@@ -18,10 +25,12 @@ from pathlib import Path
 
 from rich.console import Console
 
-from config import SupervisorConfig
+from config import SupervisorConfig, PROVIDER_ENV_KEY, PROVIDER_DEFAULT_MODEL
 from supervisor import Supervisor
 
 console = Console()
+
+SUPPORTED_PROVIDERS = list(PROVIDER_ENV_KEY.keys())  # anthropic, openai, deepseek
 
 
 def main():
@@ -34,25 +43,38 @@ def main():
         help="The goal or task description. If omitted, reads from --task-file.",
     )
     parser.add_argument(
-        "--task-file",
-        "-f",
+        "--task-file", "-f",
         type=str,
         help="Read the task from a file instead of the command line.",
     )
     parser.add_argument(
+        "--provider",
+        default="anthropic",
+        choices=SUPPORTED_PROVIDERS,
+        help=f"LLM provider (default: anthropic). Supported: {', '.join(SUPPORTED_PROVIDERS)}",
+    )
+    parser.add_argument(
         "--planner-model",
-        default="claude-opus-4-20260416",
-        help="Model for the Planner agent (default: claude-opus-4-20260416)",
+        default="",
+        help="Model for the Planner agent (default: provider-specific, e.g. deepseek-chat)",
     )
     parser.add_argument(
         "--executor-model",
-        default="claude-opus-4-20260416",
+        default="",
         help="Model for the Executor agent",
     )
     parser.add_argument(
         "--critic-model",
-        default="claude-opus-4-20260416",
+        default="",
         help="Model for the Critic agent",
+    )
+    parser.add_argument(
+        "--base-url",
+        default="",
+        help=(
+            "Custom API base URL for OpenAI-compatible providers. "
+            "DeepSeek uses https://api.deepseek.com automatically."
+        ),
     )
     parser.add_argument(
         "--max-iterations",
@@ -72,12 +94,15 @@ def main():
     )
     parser.add_argument(
         "--api-key",
-        help="Anthropic API key (default: $ANTHROPIC_API_KEY)",
+        help=(
+            "API key. If omitted, reads from the provider-specific env var: "
+            "ANTHROPIC_API_KEY, OPENAI_API_KEY, or DEEPSEEK_API_KEY."
+        ),
     )
 
     args = parser.parse_args()
 
-    # Resolve the task text
+    # --- Resolve the task text ------------------------------------------------
     task_text = " ".join(args.task) if args.task else ""
     if args.task_file:
         task_path = Path(args.task_file)
@@ -89,18 +114,22 @@ def main():
         console.print("[red]No task provided. Pass it as an argument or via --task-file.[/]")
         sys.exit(1)
 
-    # Load API key
-    api_key = args.api_key or os.environ.get("ANTHROPIC_API_KEY")
+    # --- Resolve API key ------------------------------------------------------
+    api_key = args.api_key or os.environ.get(PROVIDER_ENV_KEY.get(args.provider, ""))
     if not api_key:
+        env_var = PROVIDER_ENV_KEY.get(args.provider, "ANTHROPIC_API_KEY")
         console.print(
-            "[red]ANTHROPIC_API_KEY not set. Set the env var or pass --api-key.[/]"
+            f"[red]No API key found for provider '{args.provider}'. "
+            f"Set the {env_var} environment variable or pass --api-key.[/]"
         )
         sys.exit(1)
 
     config = SupervisorConfig(
+        provider=args.provider,
         planner_model=args.planner_model,
         executor_model=args.executor_model,
         critic_model=args.critic_model,
+        base_url=args.base_url or None,
         api_key=api_key,
         max_iterations=args.max_iterations,
         verbose=not args.quiet,
@@ -108,11 +137,12 @@ def main():
         output_dir=args.output_dir,
     )
 
+    # --- Run ------------------------------------------------------------------
     supervisor = Supervisor(config)
     result = supervisor.run(task_text)
 
-    # Final summary
     console.print(f"\n[bold]Summary[/]")
+    console.print(f"  Provider:      {result['provider']}")
     console.print(f"  Goal:          {result['goal'][:80]}…")
     console.print(f"  Iterations:    {result['iterations']}")
     console.print(f"  Tasks:         {result['tasks_completed']}/{result['total_tasks']}")

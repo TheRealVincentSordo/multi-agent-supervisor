@@ -1,6 +1,8 @@
 # Multi-Agent Supervisor
 
-A production-ready implementation of the **Planner → Executor → Critic** agentic workflow, as recommended by Anthropic's engineering team and validated in the 2026 Agent SDK comparison.
+A production-ready implementation of the **Planner → Executor → Critic** agentic workflow — now **provider-agnostic**.
+
+Works with **Anthropic Claude**, **OpenAI GPT**, **DeepSeek**, or **any OpenAI-compatible API** (local LLMs, Ollama, etc.).
 
 ## The Pattern
 
@@ -24,18 +26,6 @@ A production-ready implementation of the **Planner → Executor → Critic** age
 2. **Executor** — Completes each sub-task sequentially, using previous outputs as context.
 3. **Critic** — Reviews the completed work against the success criteria. If it fails, the loop revises; if it passes, the workflow finishes.
 
-This is the single most impactful workflow pattern from the 2026 AI agent landscape. It's broadly applicable (content generation, code review, data analysis, research synthesis, customer support) and self-correcting by design.
-
-## Why This Pattern?
-
-| Factor | Why it wins |
-|--------|------------|
-| **Proven in practice** | Anthropic's Agent SDK scored highest on multi-agent supervisor tasks — 2/3 runs completed without human intervention |
-| **Self-correcting** | The Critic catches errors and drives revision, solving the #1 trust issue in production AI |
-| **Broad applicability** | Works for code review, content generation, research synthesis, data pipelines, customer support |
-| **SDK-agnostic** | Implemented with the raw Anthropic API — swap models and protocols freely |
-| **Transparent** | Every critique and revision is logged — you see exactly what changed and why |
-
 ## Quick Start
 
 ### 1. Install
@@ -46,14 +36,33 @@ pip install -r requirements.txt
 
 ### 2. Set your API key
 
+Choose your provider:
+
 ```bash
+# Anthropic (default)
 export ANTHROPIC_API_KEY="sk-ant-..."
+
+# DeepSeek
+export DEEPSEEK_API_KEY="sk-..."
+
+# OpenAI
+export OPENAI_API_KEY="sk-..."
 ```
 
 ### 3. Run
 
 ```bash
+# Anthropic (default)
 python run.py "Write a customer-facing changelog from these bullet points"
+
+# DeepSeek
+python run.py --provider deepseek "Analyze this sales data"
+
+# OpenAI
+python run.py --provider openai "Summarize these research papers"
+
+# Any OpenAI-compatible API (Ollama, local LLM, etc.)
+python run.py --provider openai --base-url http://localhost:11434/v1 "Hello"
 ```
 
 Or load a task from a file:
@@ -62,36 +71,69 @@ Or load a task from a file:
 python run.py --task-file prompts/my_task.txt
 ```
 
+## Supported Providers
+
+| Provider   | `--provider`    | Env var              | Default model      | Notes                              |
+|------------|-----------------|----------------------|--------------------|-------------------------------------|
+| Anthropic  | `anthropic`     | `ANTHROPIC_API_KEY`  | `claude-opus-4`    | Default — used in the original blog |
+| DeepSeek   | `deepseek`      | `DEEPSEEK_API_KEY`   | `deepseek-chat`    | OpenAI-compatible, base URL set automatically |
+| OpenAI     | `openai`        | `OPENAI_API_KEY`     | `gpt-4o`           | Native OpenAI API                   |
+| Custom     | `openai`        | `OPENAI_API_KEY`     | —                  | Pass `--base-url` for local LLMs    |
+
+Each agent role can use a different model:
+
+```bash
+python run.py --provider openai \
+  --planner-model gpt-4o \
+  --executor-model gpt-4o-mini \
+  --critic-model gpt-4o \
+  "Draft a product roadmap"
+```
+
 ## Examples
 
 ```bash
-# Simple content generation
-python run.py "Write a one-page executive summary of the AI industry trends in 2026"
+# DeepSeek — research synthesis
+python run.py --provider deepseek \
+  "Summarize the key findings from these Q2 analyst reports"
 
-# Analysis workflow
-python run.py "Analyze the attached sales data and produce a report with 3 key recommendations"
+# OpenAI — content generation
+python run.py --provider openai \
+  --planner-model gpt-4o --critic-model gpt-4o \
+  "Write a one-page executive summary of the AI industry trends in 2026"
 
-# Research synthesis
-python run.py --task-file prompts/research_question.md "Summarize the latest findings"
+# Anthropic — highest-quality reasoning (recommended for complex tasks)
+python run.py \
+  "Analyze the attached sales data and produce a report with 3 key recommendations"
+
+# Custom local LLM
+python run.py --provider openai --base-url http://localhost:8000/v1 \
+  "Generate a report from the data folder"
 ```
 
 ## Configuration
 
 All configuration lives in `config.py`. Key options:
 
-| Option | Default | Description |
-|--------|---------|-------------|
-| `planner_model` | `claude-opus-4-20260416` | Model used by the Planner |
-| `executor_model` | `claude-opus-4-20260416` | Model used by the Executor |
-| `critic_model` | `claude-opus-4-20260416` | Model used by the Critic |
-| `max_iterations` | `3` | Maximum revision loops before forcing a result |
-| `output_dir` | `./output` | Where run reports (JSON) are saved |
+| Option          | Default (Anthropic) | Description                               |
+|-----------------|---------------------|-------------------------------------------|
+| `provider`      | `anthropic`         | LLM provider to use                       |
+| `planner_model` | provider default    | Model used by the Planner                 |
+| `executor_model`| provider default    | Model used by the Executor                |
+| `critic_model`  | provider default    | Model used by the Critic                  |
+| `max_iterations`| `3`                 | Maximum revision loops before forcing      |
+| `base_url`      | `None`              | Custom API base for OpenAI-compatible APIs |
+| `output_dir`    | `./output`          | Where run reports (JSON) are saved        |
 
-Pass overrides on the CLI:
+## Why This Pattern?
 
-```bash
-python run.py --planner-model claude-sonnet-4-20260501 "My task"
-```
+| Factor             | Why it wins |
+|--------------------|------------|
+| **Proven**         | Anthropic's Agent SDK scored highest on multi-agent supervisor tasks — 2/3 runs completed without human intervention |
+| **Self-correcting**| The Critic catches errors and drives revision, solving the #1 trust issue in production AI |
+| **Broad applicability**| Code review, content generation, research synthesis, data pipelines, customer support |
+| **Provider-agnostic**| Same workflow, any model — Anthropic for reasoning depth, DeepSeek for cost, OpenAI for speed |
+| **Transparent**    | Every critique and revision is logged — you see exactly what changed and why |
 
 ## Output
 
@@ -99,15 +141,19 @@ Each run produces a JSON report in `./output/` with:
 - Full task decomposition from the Planner
 - All task outputs from the Executor
 - Each Critique with scores, issues, and suggestions
+- Provider and model metadata
 - Timing information
 
-## Extending
+## Adding a New Provider
 
-The agents are plain Anthropic API calls — easily swapped for OpenAI, Google, or local models:
+The `Agent` class in `supervisor.py` dispatches on `self.provider`. To add a new one:
 
-1. Subclass `Agent` or replace the `run()` method
-2. Update prompts in `supervisor.py`
-3. Add MCP tool integration by connecting the Executor to MCP servers
+1. Add the provider name to the `Provider` type in `config.py`
+2. Add its env-var name and default model to the lookup dicts
+3. Add a `_call_<provider>()` method in the `Agent` class
+4. Wire it in `run()`
+
+That's it — the entire Supervisor orchestrator stays unchanged.
 
 ## References
 

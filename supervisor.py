@@ -7,15 +7,13 @@ A three-agent loop:
   2. Executor — completes each task using MCP-connected tools.
   3. Critic  — validates output against defined criteria and loops back.
 
-Based on the pattern validated in Anthropic's "Building Effective Agents"
-guide and the 2026 SDK comparison by TensAI (Stackademic).
+Supports Anthropic, OpenAI, and DeepSeek (or any OpenAI-compatible API).
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import os
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -24,9 +22,8 @@ from typing import Any, Optional
 
 from rich.console import Console
 from rich.panel import Panel
-from rich.markdown import Markdown
 
-from config import SupervisorConfig
+from config import SupervisorConfig, resolve_api_key, PROVIDER_BASE_URL
 
 logger = logging.getLogger("supervisor")
 console = Console()
@@ -69,19 +66,53 @@ class Critique:
 
 
 # ---------------------------------------------------------------------------
-# Agent base — thin wrapper around the Anthropic API
+# Provider-agnostic Agent
 # ---------------------------------------------------------------------------
 
 class Agent:
-    """Minimal LLM agent that calls the Anthropic API."""
+    """Calls an LLM through any supported provider.
 
-    def __init__(self, model: str, system_prompt: str, api_key: str):
+    Supported providers:
+      - ``anthropic``  → Claude models (Anthropic SDK)
+      - ``openai``     → GPT models (OpenAI SDK)
+      - ``deepseek``   → DeepSeek models (OpenAI-compatible SDK)
+
+    For any OpenAI-compatible provider just pass ``provider="openai"``
+    with a custom ``base_url``.
+    """
+
+    def __init__(
+        self,
+        model: str,
+        system_prompt: str,
+        api_key: str,
+        provider: str = "anthropic",
+        base_url: Optional[str] = None,
+    ):
         self.model = model
         self.system_prompt = system_prompt
         self.api_key = api_key
+        self.provider = provider
+        self.base_url = base_url or PROVIDER_BASE_URL.get(provider)
+
+    # ------------------------------------------------------------------
+    # Public entry point
+    # ------------------------------------------------------------------
 
     def run(self, messages: list[dict], max_tokens: int = 16_384) -> str:
         """Send messages and return the text response."""
+        if self.provider == "anthropic":
+            return self._call_anthropic(messages, max_tokens)
+        elif self.provider in ("openai", "deepseek"):
+            return self._call_openai_compatible(messages, max_tokens)
+        else:
+            raise ValueError(f"Unsupported provider: {self.provider}")
+
+    # ------------------------------------------------------------------
+    # Anthropic
+    # ------------------------------------------------------------------
+
+    def _call_anthropic(self, messages: list[dict], max_tokens: int) -> str:
         from anthropic import Anthropic
 
         client = Anthropic(api_key=self.api_key)
@@ -93,9 +124,26 @@ class Agent:
         )
         return response.content[0].text
 
+    # ------------------------------------------------------------------
+    # OpenAI / DeepSeek / any OpenAI-compatible
+    # ------------------------------------------------------------------
+
+    def _call_openai_compatible(self, messages: list[dict], max_tokens: int) -> str:
+        from openai import OpenAI
+
+        client = OpenAI(api_key=self.api_key, base_url=self.base_url)
+        # Prepend the system prompt as a system message
+        full_messages = [{"role": "system", "content": self.system_prompt}, *messages]
+        response = client.chat.completions.create(
+            model=self.model,
+            max_tokens=max_tokens,
+            messages=full_messages,
+        )
+        return response.choices[0].message.content or ""
+
 
 # ---------------------------------------------------------------------------
-# Prompt templates
+# Prompt templates  (model-agnostic — work with any provider)
 # ---------------------------------------------------------------------------
 
 PLANNER_SYSTEM = """\
@@ -116,9 +164,9 @@ Output your plan as valid JSON **only** — no extra text, no markdown fences:
   "tasks": [
     {
       "id": "T1",
-      "description": "…",
+      "description": "...",
       "inputs": [],
-      "success_criteria": "…"
+      "success_criteria": "..."
     }
   ]
 }
@@ -126,7 +174,7 @@ Output your plan as valid JSON **only** — no extra text, no markdown fences:
 
 EXECUTOR_SYSTEM = """\
 You are an **Executor** agent. Your job is to complete the sub-tasks defined in
-a plan, one at a time, using the tools available to you through MCP.
+a plan, one at a time, using the tools available to you.
 
 For each task you are given:
   - The full plan context
@@ -179,26 +227,28 @@ class Supervisor:
 
     def __init__(self, config: SupervisorConfig):
         self.config = config
-        api_key = config.api_key or os.environ.get("ANTHROPIC_API_KEY", "")
-        if not api_key:
-            raise ValueError(
-                "ANTHROPIC_API_KEY not set. Pass it in config or set the env var."
-            )
+        api_key = resolve_api_key(config.provider, config.api_key)
+
+        agent_kwargs = dict(
+            api_key=api_key,
+            provider=config.provider,
+            base_url=config.base_url,
+        )
 
         self.planner = Agent(
             model=config.planner_model,
             system_prompt=PLANNER_SYSTEM,
-            api_key=api_key,
+            **agent_kwargs,
         )
         self.executor = Agent(
             model=config.executor_model,
             system_prompt=EXECUTOR_SYSTEM,
-            api_key=api_key,
+            **agent_kwargs,
         )
         self.critic = Agent(
             model=config.critic_model,
             system_prompt=CRITIC_SYSTEM,
-            api_key=api_key,
+            **agent_kwargs,
         )
 
         self.plan: Optional[Plan] = None
@@ -231,7 +281,6 @@ class Supervisor:
         console.print(f"[dim]→ {len(tasks)} tasks created[/dim]")
         for t in tasks:
             console.print(f"  [cyan]{t.id}[/]: {t.description}")
-
         return plan
 
     # ------------------------------------------------------------------
@@ -295,7 +344,6 @@ class Supervisor:
         """Ask the Critic to evaluate all completed tasks."""
         console.print(Panel("[bold magenta] Critiquing[/]", title="Step 3"))
 
-        # Summarize all task outputs for the Critic
         summary_lines = [f"Goal: {plan.goal}\n"]
         for t in plan.tasks:
             summary_lines.append(
@@ -324,7 +372,6 @@ class Supervisor:
             score=data.get("score", 0.0),
         )
 
-        # Display results
         status_icon = "✅" if critique.passed else "🔄"
         console.print(f"  {status_icon} Score: {critique.score:.2f}")
         for issue in critique.issues:
@@ -340,7 +387,8 @@ class Supervisor:
 
     def run(self, goal: str) -> dict[str, Any]:
         """Execute the full Planner → Executor → Critic loop."""
-        console.rule(f"[bold green]Supervisor Run[/]: {goal[:60]}…")
+        info = f"Provider: {self.config.provider}  |  Model: {self.config.planner_model}"
+        console.rule(f"[bold green]Supervisor Run[/]: {goal[:60]}…\n{info}")
         start = time.time()
 
         # 1. Plan
@@ -374,7 +422,6 @@ class Supervisor:
 
             if iteration < self.config.max_iterations:
                 console.print(f"\n[yellow]↻ Revising based on {len(critique.issues)} issue(s)…[/]")
-                # Feed critique back into the context for the Executor
                 revision_note = (
                     f"REVISION REQUEST (iteration {iteration}):\n"
                     + "\n".join(f"- {i}" for i in critique.issues)
@@ -382,7 +429,6 @@ class Supervisor:
                     + "\n".join(f"- Suggestion: {s}" for s in critique.suggestions)
                 )
                 plan.context = (plan.context or "") + "\n\n" + revision_note
-                # Reset task statuses so Executor re-runs
                 for t in plan.tasks:
                     t.status = "pending"
             else:
@@ -390,6 +436,7 @@ class Supervisor:
 
         elapsed = time.time() - start
         summary = {
+            "provider": self.config.provider,
             "goal": goal,
             "iterations": self.iteration,
             "tasks_completed": sum(1 for t in plan.tasks if t.status == "done"),
