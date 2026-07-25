@@ -79,6 +79,55 @@ See [`daily.sh`](./daily.sh) for the automation script.
 
 ---
 
+## 📰 Substack Newsletter
+
+Each day's **Best Workflow Pick** is also published as a Substack post, linking back to the code on GitHub.
+
+### Setup (one-time)
+
+```bash
+# 1. Install the Substack dependency
+pip install -r requirements-substack.txt
+
+# 2. Configure credentials
+cp .env.example .env
+# Edit .env with your Substack credentials
+```
+
+Two auth methods (`.env.example` has details):
+
+| Method | Env var | Best for |
+|--------|---------|----------|
+| **Cookie string** | `SUBSTACK_COOKIE_STRING` | Unattended automation (recommended) |
+| Email + password | `SUBSTACK_EMAIL` + `SUBSTACK_PASSWORD` | Quick setup |
+
+### How it works
+
+After the git push, `daily.sh` checks for `.env`. If credentials are present, it calls [`substack_publish.py`](./substack_publish.py) which:
+
+1. Parses the morning brief Markdown, extracting the **Best Workflow Pick** section
+2. Adds a header with the GitHub link
+3. Creates a draft on your Substack publication
+4. Publishes it (if `--publish` is set) and optionally emails subscribers
+
+### CLI reference
+
+```bash
+# Dry-run: preview what would be posted
+python substack_publish.py brief.md --title "My Post" --dry-run
+
+# Create draft only (review before publishing)
+python substack_publish.py brief.md --title "My Post"
+
+# Publish immediately (silent, no email)
+python substack_publish.py brief.md --title "My Post" --publish
+
+# Publish and email subscribers
+python substack_publish.py brief.md --title "My Post" --publish --send
+```
+
+---
+
 ## 🎯 Supported Providers
 
 | Provider   | Default Model      | Env Var              | Best For                          |
