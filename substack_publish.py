@@ -579,6 +579,7 @@ def build_post_body(
     github_link: str,
     date_str: str,
     brief_intro: str = "",
+    workflow_name: str = "",
 ) -> str:
     """Build the final Substack post body.
 
@@ -683,9 +684,10 @@ Full repo: [ai-workflows](https://github.com/TheRealVincentSordo/ai-workflows)
         sections.append(articles_md)
         sections.append("")  # no --- separator between sections
 
-    # 2. Best AI Workflow
+    # 2. Best AI Workflow — include the workflow name in the heading
+    best_heading = f"## Best AI Workflow: {workflow_name}" if workflow_name else "## Best AI Workflow"
     if deep_dive_md or why_wins_md:
-        sections.append("## Best AI Workflow\n")
+        sections.append(f"{best_heading}\n")
         if deep_dive_md:
             sections.append("### How It Works\n")
             sections.append(deep_dive_md + "\n")
@@ -792,7 +794,12 @@ def main():
             slug = f"{datetime.now().strftime('%Y-%m-%d')}-{slug[:50]}"
 
     # --- Deduplication check -------------------------------------------------
+    # Strip "Best AI Workflow:" prefix if present to get just the pattern name
     workflow_name = args.title
+    for prefix in ("Best AI Workflow: ", "Best AI Workflow:"):
+        if workflow_name.startswith(prefix):
+            workflow_name = workflow_name[len(prefix):]
+            break
     if not args.no_dedup:
         existing = check_dedup(workflow_name, github_link)
         if existing:
@@ -812,6 +819,7 @@ def main():
         github_link=github_link,
         date_str=date_str,
         brief_intro=brief_intro,
+        workflow_name=workflow_name,
     )
 
     # --- Dry-run mode --------------------------------------------------------
