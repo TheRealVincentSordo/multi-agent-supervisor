@@ -116,20 +116,41 @@ def extract_articles(raw: str) -> str:
     # Remove any GFM tables (Substack can't render them)
     articles_md = _strip_tables(articles_md)
 
-    # Normalize: ensure blank lines after article headings.
-    # Substack's parser merges heading text with following lines
-    # when there's no blank line separator.
-    articles_md = _normalize_article_headings(articles_md)
+    # Truncate summaries and strip "Why valuable" sections
+    articles_md = _truncate_article_summaries(articles_md)
+
+    # Normalize: ensure blank lines after headings
+    articles_md = _normalize_headings(articles_md)
 
     return articles_md
 
 
-def _normalize_article_headings(markdown: str) -> str:
-    """Insert blank lines after article headings (## #N — Title).
+def _demote_article_headings(markdown: str) -> str:
+    """Convert article headings from H2 (## #N) to H3 (### #N).
+
+    The morning brief uses H2 for all section headings including articles.
+    On Substack we want a clearer hierarchy: H2 for section titles,
+    H3 for individual articles.
+    """
+    lines = markdown.split("\n")
+    result: list[str] = []
+
+    for line in lines:
+        if re.match(r"^## #\d+\s", line.strip()):
+            # Change ## to ###
+            result.append("#" + line)
+        else:
+            result.append(line)
+
+    return "\n".join(result)
+
+
+def _normalize_headings(markdown: str) -> str:
+    """Insert blank lines after any heading followed immediately by content.
 
     Without blank lines, Substack's from_markdown merges the heading
-    with the following ``**Source:**``, ``**Published:**``, and
-    ``**Link:**`` metadata lines into a single giant heading node.
+    with the following metadata or bullet lines into a single giant node.
+    Applies to both ## and ### headings.
     """
     lines = markdown.split("\n")
     result: list[str] = []
@@ -137,15 +158,112 @@ def _normalize_article_headings(markdown: str) -> str:
     for i, line in enumerate(lines):
         result.append(line)
 
-        # If this line is an article heading (## #N — ...)
-        # and the next line is NOT blank and NOT another heading,
-        # insert a blank line
         stripped = line.strip()
-        if re.match(r"^## #\d+\s", stripped):
+        if re.match(r"^#{2,3}\s", stripped):
             if i + 1 < len(lines):
                 next_line = lines[i + 1].strip()
                 if next_line and not next_line.startswith("#"):
                     result.append("")
+
+    return "\n".join(result)
+
+
+def _truncate_article_summaries(markdown: str, max_chars: int = 400) -> str:
+    """Shorten article summaries and strip 'Why this workflow is valuable' sections.
+
+    The morning brief articles have this structure:
+        ## #N — Title
+        **Source:** ...
+        **Published:** ...
+        **Link:** ...
+
+        **Summary:**
+        Long paragraph(s) with possible **inline bold**...
+
+        **Why this workflow is valuable:**
+        Paragraph(s)...
+
+    This function:
+      1. Truncates the Summary paragraph to max_chars
+      2. Removes the 'Why this workflow is valuable' section entirely
+    """
+    lines = markdown.split("\n")
+    result: list[str] = []
+    in_valuable = False
+    in_summary = False
+    summary_chars = 0
+    done_summary = False  # After truncation, skip until next article marker
+
+    for line in lines:
+        stripped = line.strip()
+
+        # Detect start of "Why this workflow is valuable" section → skip everything until next heading or ---
+        if re.match(r"^\*\*Why this workflow is valuable:\*\*", stripped):
+            in_valuable = True
+            continue
+
+        # Detect end of valuable section (next heading or ---)
+        if in_valuable:
+            if stripped.startswith("---") or stripped.startswith("##"):
+                in_valuable = False
+                result.append(line)
+            continue
+
+        # After truncation, skip all content until next --- or ##
+        if done_summary:
+            if stripped.startswith("---") or stripped.startswith("##"):
+                done_summary = False
+                result.append(line)
+            continue
+
+        # Detect start of Summary section
+        if re.match(r"^\*\*Summary:\*\*", stripped):
+            in_summary = True
+            summary_chars = 0
+            result.append("**Summary:**  ")  # Keep label, start content after it
+            continue
+
+        # Track summary length, truncate when over max
+        if in_summary:
+            # End summary only on structural article markers, NOT on inline **bold**
+            is_struct_marker = (
+                stripped.startswith("---")
+                or stripped.startswith("##")
+                or re.match(r"^\*\*Source:\*\*", stripped)
+                or re.match(r"^\*\*Published:\*\*", stripped)
+                or re.match(r"^\*\*Link:\*\*", stripped)
+                or re.match(r"^\*\*Summary:\*\*", stripped)
+                or re.match(r"^\*\*Why", stripped)
+            )
+
+            if stripped == "":
+                # Blank line: add it but don't end summary (multi-paragraph summaries)
+                result.append(line)
+                continue
+
+            if is_struct_marker:
+                in_summary = False
+                result.append(line)
+                continue
+
+            # Count accumulated chars
+            if summary_chars + len(stripped) > max_chars:
+                remaining = max_chars - summary_chars
+                if remaining > 0:
+                    # Truncate at word boundary
+                    truncated = stripped[:remaining]
+                    last_space = truncated.rfind(" ")
+                    if last_space > 0:
+                        truncated = truncated[:last_space] + "…"
+                    result.append(truncated)
+                in_summary = False
+                done_summary = True
+                continue
+            summary_chars += len(stripped)
+            result.append(line)
+            continue
+
+        result.append(line)
 
     return "\n".join(result)
 
@@ -442,28 +560,18 @@ def build_post_body(
 
     Structure:
       1. Header with date and GitHub links
-      2. Today's Top 5 AI Workflow Articles
-      3. Why this workflow was our best pick
-      4. Best Workflow Pick deep-dive
-      5. Key Takeaway
+      2. ## 📋 Today's Top 5 AI Workflow Articles (with concise summaries)
+      3. ## 🏆 Best AI Workflow (deep dive, why it wins)
+      4. ### Suggested Implementation Stack
+      5. ## 🚀 Key Takeaways
     """
 
-    # --- Brief intro (hook) --------------------------------------------------
+    # --- Intro ---------------------------------------------------------------
     intro = ""
-
-    # Use the brief's intro paragraph if available, otherwise craft one
     if brief_intro:
         intro = brief_intro.strip() + "\n\n"
-    else:
-        intro = (
-            f"Each day we scan the latest AI workflow research from OpenAI, "
-            f"Anthropic, Google, DeepSeek, and the startup ecosystem. "
-            f"Here are the 5 articles that shaped today's analysis, followed by "
-            f"our top workflow pick with production-ready code on GitHub.\n\n"
-        )
 
-    # --- Why this pick section -----------------------------------------------
-    # Extract the "Based on all 5 articles" line if present, or generate one
+    # --- Why this pick rationale ---------------------------------------------
     why_lines = []
     found_rationale = False
     for line in best_pick_md.split("\n"):
@@ -479,11 +587,36 @@ def build_post_body(
 
     why_section = ""
     if found_rationale:
-        why_section = (
-            "\n\n**Why we chose this workflow today:**\n\n"
-            + "\n".join(why_lines)
-            + "\n\n---\n"
-        )
+        why_section = "\n".join(why_lines)
+
+    # --- Separate Implementation Stack from best pick deep dive --------------
+    # The best pick includes "Why this pattern wins:" + bullets
+    # and "### Suggested Implementation Stack" + bullets.
+    # We want to keep "Why this pattern wins" under Best AI Workflow
+    # and put the Implementation Stack under its own heading.
+    impl_stack_md = ""
+    pick_without_impl = best_pick_md
+    lines = best_pick_md.split("\n")
+    impl_start = None
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("### Suggested Implementation Stack"):
+            impl_start = i
+            break
+    if impl_start is not None:
+        pick_without_impl = "\n".join(lines[:impl_start]).rstrip()
+        impl_stack_md = "\n".join(lines[impl_start:]).strip()
+        # Strip trailing separator lines
+        while impl_stack_md.endswith("\n---") or impl_stack_md.endswith("\n"):
+            impl_stack_md = impl_stack_md.rstrip("\n- ")
+        # Strip the original "### Suggested Implementation Stack" heading
+        # since we add our own (🛠)
+        first_line = impl_stack_md.split("\n", 1)[0].strip()
+        if first_line.startswith("###"):
+            impl_stack_md = impl_stack_md.split("\n", 1)[1].strip() if "\n" in impl_stack_md else ""
+
+    # --- Convert article headings to H3 (smaller) for hierarchy --------------
+    articles_md = _demote_article_headings(articles_md)
 
     # --- Main header ---------------------------------------------------------
     header = f"""*Daily AI Workflow Brief — {date_str}*
@@ -501,31 +634,40 @@ def build_post_body(
     # Header
     sections.append(header)
 
-    # Intro + Article summaries
+    # 1. Today's Top 5 Articles
     if articles_md:
         sections.append("## 📋 Today's Top 5 AI Workflow Articles\n")
-        sections.append(intro)
+        if intro:
+            sections.append(intro)
         sections.append(articles_md)
         sections.append("\n---\n")
 
-    # Why we chose rationale
-    if why_section:
-        sections.append(why_section)
+    # 2. Best AI Workflow (with rationale)
+    if pick_without_impl:
+        sections.append("## 🏆 Best AI Workflow\n")
+        if why_section:
+            sections.append(why_section + "\n")
+        sections.append(pick_without_impl)
+        sections.append("")
 
-    # --- Best Workflow Pick (deep dive)
-    if best_pick_md:
-        sections.append("## 🏆 Best Workflow Pick\n")
-        sections.append(best_pick_md)
+    # 3. Suggested Implementation Stack
+    if impl_stack_md:
+        sections.append("### 🛠 Suggested Implementation Stack\n")
+        sections.append(impl_stack_md)
+        sections.append("")
 
-    # Key Takeaway
+    # 4. Key Takeaways
     if takeaway_md:
-        sections.append("\n---\n\n## 🚀 Key Takeaway\n")
+        sections.append("\n---\n\n## 🚀 Key Takeaways\n")
         sections.append(takeaway_md)
 
     body = "\n".join(sections)
 
-    # Apply Substack compatibility fixes
+    # Apply Substack compatibility fixes (order matters)
     body = _apply_substack_fixes(body)
+
+    # Final pass: normalize all headings to prevent merging
+    body = _normalize_headings(body)
 
     return body
 
