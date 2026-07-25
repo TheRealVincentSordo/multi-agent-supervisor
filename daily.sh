@@ -132,6 +132,10 @@ done
 
 echo "✅ All required files present."
 
+# Clear Python cache to ensure latest code is used
+find . -name "*.pyc" -delete 2>/dev/null
+find . -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null
+
 # --- 3. Git: stage, commit, and push ------------------------------------
 echo ""
 echo "📦 Staging changes..."
@@ -178,7 +182,7 @@ if [ -n "$BRIEF_FILE" ] && [ -f "$BRIEF_FILE" ]; then
         SUBTITLE="${POST_SUBTITLE:-Daily AI Workflow Brief}"
         LINK="${GITHUB_LINK:-$GITHUB_URL}"
 
-        PUBLISH_CMD=("python3" "substack_publish.py" "$BRIEF_FILE"
+        PUBLISH_CMD=("python3" "-B" "substack_publish.py" "$BRIEF_FILE"
             --title "$TITLE"
             --github-link "$LINK"
         )
