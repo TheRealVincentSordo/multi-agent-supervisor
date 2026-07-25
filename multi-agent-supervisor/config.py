@@ -20,7 +20,7 @@ PROVIDER_ENV_KEY: dict[str, str] = {
 PROVIDER_DEFAULT_MODEL: dict[str, str] = {
     "anthropic": "claude-opus-4-20260416",
     "openai": "gpt-4o",
-    "deepseek": "deepseek-chat",
+    "deepseek": "deepseek-chat",  # DeepSeek V4 Pro (latest)
 }
 
 # Map provider -> base URL (None = official API)
@@ -51,7 +51,7 @@ class SupervisorConfig:
     """Top-level configuration for the supervisor workflow."""
 
     # Provider + model for each agent role
-    provider: str = "anthropic"
+    provider: str = "deepseek"
 
     planner_model: str = ""  # default filled from PROVIDER_DEFAULT_MODEL
     executor_model: str = ""
@@ -79,8 +79,8 @@ class SupervisorConfig:
         """Fill in default model names after provider is known."""
         defaults = PROVIDER_DEFAULT_MODEL
         if not self.planner_model:
-            self.planner_model = defaults.get(self.provider, "claude-opus-4-20260416")
+            self.planner_model = defaults.get(self.provider, "deepseek-chat")
         if not self.executor_model:
-            self.executor_model = defaults.get(self.provider, "claude-opus-4-20260416")
+            self.executor_model = defaults.get(self.provider, "deepseek-chat")
         if not self.critic_model:
-            self.critic_model = defaults.get(self.provider, "claude-opus-4-20260416")
+            self.critic_model = defaults.get(self.provider, "deepseek-chat")

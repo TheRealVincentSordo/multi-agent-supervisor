@@ -1,166 +1,118 @@
-# Multi-Agent Supervisor
+# 🤖 AI Workflows
 
-A production-ready implementation of the **Planner → Executor → Critic** agentic workflow — now **provider-agnostic**.
+**Production-ready AI workflow implementations** — powered by **DeepSeek V4 Pro**.
 
-Works with **Anthropic Claude**, **OpenAI GPT**, **DeepSeek**, or **any OpenAI-compatible API** (local LLMs, Ollama, etc.).
+Each subdirectory is a self-contained, runnable implementation of a best-in-class AI workflow pattern, selected daily from the latest industry research. Every workflow is **provider-agnostic** (DeepSeek, Anthropic, OpenAI, or any OpenAI-compatible API) and **production-ready** with configurable models, observability, and output management.
 
-## The Pattern
+---
 
-```
-┌──────────┐     ┌──────────┐     ┌──────────┐
-│ Planner  │ ──→ │ Executor │ ──→ │  Critic  │
-│          │     │          │     │          │
-│ Decompose│     │ Complete │     │ Evaluate │
-│ goal into│     │ sub-tasks│     │ & provide│
-│ sub-tasks│     │ one-by-  │     │ feedback │
-│          │     │ one      │     │          │
-└──────────┘     └──────────┘     └──────────┘
-                      ↑                │
-                      │   (loop with   │
-                      └──  revisions)  ┘
-```
+## 📋 Workflow Index
 
-**Three specialized agents working in a self-correcting loop:**
+| # | Date | Workflow | Description |
+|---|------|----------|-------------|
+| 2 | 2026-07-25 | [🚀 **Adaptive Multi-Agent Pipeline**](./multi-agent-pipeline/) | Router → Parallel Workers → Supervisor → Synthesis. Intelligent routing with parallel fan-out across research domains, gap detection, and synthesis. Best for complex research, competitive analysis, and multi-faceted tasks. |
+| 1 | 2026-07-24 | [🔧 **Multi-Agent Supervisor**](./multi-agent-supervisor/) | Planner → Executor → Critic loop. Decomposes goals into structured task graphs, executes sequentially, and self-corrects via critique-driven revision. Best for content generation, code review, and structured task execution. |
 
-1. **Planner** — Takes a high-level goal and decomposes it into a structured task graph with dependencies and success criteria.
-2. **Executor** — Completes each sub-task sequentially, using previous outputs as context.
-3. **Critic** — Reviews the completed work against the success criteria. If it fails, the loop revises; if it passes, the workflow finishes.
+---
 
-## Quick Start
+## 🚀 Quick Start
 
-### 1. Install
+Every workflow follows the same pattern:
 
 ```bash
+cd <workflow-directory>
 pip install -r requirements.txt
+export DEEPSEEK_API_KEY="sk-..."   # DeepSeek V4 Pro (default)
+python run.py "Your task description here"
 ```
 
-### 2. Set your API key
-
-Choose your provider:
+Or use any supported provider:
 
 ```bash
-# Anthropic (default)
-export ANTHROPIC_API_KEY="sk-ant-..."
+# Anthropic Claude
+python run.py --provider anthropic "Your task"
 
-# DeepSeek
-export DEEPSEEK_API_KEY="sk-..."
-
-# OpenAI
-export OPENAI_API_KEY="sk-..."
+# OpenAI GPT
+python run.py --provider openai "Your task"
 ```
 
-### 3. Run
+---
 
-```bash
-# Anthropic (default)
-python run.py "Write a customer-facing changelog from these bullet points"
+## 🏗️ Architecture
 
-# DeepSeek
-python run.py --provider deepseek "Analyze this sales data"
-
-# OpenAI
-python run.py --provider openai "Summarize these research papers"
-
-# Any OpenAI-compatible API (Ollama, local LLM, etc.)
-python run.py --provider openai --base-url http://localhost:11434/v1 "Hello"
+```
+ai-workflows/
+├── README.md                      ← You are here
+├── daily.sh                       ← Automation script for daily workflow creation
+│
+├── multi-agent-supervisor/        ← July 24 pick
+│   ├── config.py                  ← Configuration (provider, models, settings)
+│   ├── supervisor.py              ← Core orchestration logic
+│   ├── run.py                     ← CLI entry point
+│   ├── requirements.txt           ← Python dependencies
+│   └── README.md                  ← Workflow-specific docs
+│
+├── multi-agent-pipeline/          ← July 25 pick
+│   ├── config.py
+│   ├── pipeline.py
+│   ├── run.py
+│   ├── requirements.txt
+│   └── README.md
+│
+└── ...                            ← More workflows added daily
 ```
 
-Or load a task from a file:
+---
 
-```bash
-python run.py --task-file prompts/my_task.txt
-```
+## 🔄 Daily Automation
 
-## Supported Providers
+New workflows are added automatically via the [Morning Brief AI Workflows](https://github.com/TheRealVincentSordo/ai-workflows) task. Each day:
 
-| Provider   | `--provider`    | Env var              | Default model      | Notes                              |
-|------------|-----------------|----------------------|--------------------|-------------------------------------|
-| Anthropic  | `anthropic`     | `ANTHROPIC_API_KEY`  | `claude-opus-4`    | Default — used in the original blog |
-| DeepSeek   | `deepseek`      | `DEEPSEEK_API_KEY`   | `deepseek-chat`    | OpenAI-compatible, base URL set automatically |
-| OpenAI     | `openai`        | `OPENAI_API_KEY`     | `gpt-4o`           | Native OpenAI API                   |
-| Custom     | `openai`        | `OPENAI_API_KEY`     | —                  | Pass `--base-url` for local LLMs    |
+1. Searches the web for the latest AI workflow patterns
+2. Selects the **Best Workflow Pick** from the day's research
+3. Generates a production-ready implementation using **DeepSeek V4 Pro**
+4. Creates a new subdirectory with full code, config, and docs
+5. Updates this README with the new entry
+6. Pushes to GitHub automatically
 
-Each agent role can use a different model:
+See [`daily.sh`](./daily.sh) for the automation script.
 
-```bash
-python run.py --provider openai \
-  --planner-model gpt-4o \
-  --executor-model gpt-4o-mini \
-  --critic-model gpt-4o \
-  "Draft a product roadmap"
-```
+---
 
-## Examples
+## 🎯 Supported Providers
 
-```bash
-# DeepSeek — research synthesis
-python run.py --provider deepseek \
-  "Summarize the key findings from these Q2 analyst reports"
+| Provider   | Default Model      | Env Var              | Best For                          |
+|------------|--------------------|----------------------|-----------------------------------|
+| **DeepSeek** | `deepseek-chat` (V4 Pro) | `DEEPSEEK_API_KEY` | **Default** — best cost-to-quality ratio |
+| Anthropic  | `claude-opus-4`    | `ANTHROPIC_API_KEY`  | Deep reasoning, complex analysis  |
+| OpenAI     | `gpt-4o`           | `OPENAI_API_KEY`     | Speed, broad compatibility        |
+| Custom     | Any                | `OPENAI_API_KEY`     | Local LLMs via `--base-url`       |
 
-# OpenAI — content generation
-python run.py --provider openai \
-  --planner-model gpt-4o --critic-model gpt-4o \
-  "Write a one-page executive summary of the AI industry trends in 2026"
+---
 
-# Anthropic — highest-quality reasoning (recommended for complex tasks)
-python run.py \
-  "Analyze the attached sales data and produce a report with 3 key recommendations"
+## 📊 Why This Repo?
 
-# Custom local LLM
-python run.py --provider openai --base-url http://localhost:8000/v1 \
-  "Generate a report from the data folder"
-```
+| Factor             | Value |
+|--------------------|-------|
+| **Daily updates**  | Fresh workflow patterns from the latest industry research |
+| **Production-ready**| Not demos — each workflow includes error handling, logging, output management |
+| **Provider-agnostic**| Switch between DeepSeek, Anthropic, and OpenAI with a CLI flag |
+| **DeepSeek V4 Pro**| All workflows default to the most cost-effective agentic model |
+| **Self-contained** | Each subdirectory is a complete, runnable project |
+| **MIT licensed**   | Use freely in any project |
 
-## Configuration
+---
 
-All configuration lives in `config.py`. Key options:
+## 📚 References
 
-| Option          | Default (Anthropic) | Description                               |
-|-----------------|---------------------|-------------------------------------------|
-| `provider`      | `anthropic`         | LLM provider to use                       |
-| `planner_model` | provider default    | Model used by the Planner                 |
-| `executor_model`| provider default    | Model used by the Executor                |
-| `critic_model`  | provider default    | Model used by the Critic                  |
-| `max_iterations`| `3`                 | Maximum revision loops before forcing      |
-| `base_url`      | `None`              | Custom API base for OpenAI-compatible APIs |
-| `output_dir`    | `./output`          | Where run reports (JSON) are saved        |
-
-## Why This Pattern?
-
-| Factor             | Why it wins |
-|--------------------|------------|
-| **Proven**         | Anthropic's Agent SDK scored highest on multi-agent supervisor tasks — 2/3 runs completed without human intervention |
-| **Self-correcting**| The Critic catches errors and drives revision, solving the #1 trust issue in production AI |
-| **Broad applicability**| Code review, content generation, research synthesis, data pipelines, customer support |
-| **Provider-agnostic**| Same workflow, any model — Anthropic for reasoning depth, DeepSeek for cost, OpenAI for speed |
-| **Transparent**    | Every critique and revision is logged — you see exactly what changed and why |
-
-## Output
-
-Each run produces a JSON report in `./output/` with:
-- Full task decomposition from the Planner
-- All task outputs from the Executor
-- Each Critique with scores, issues, and suggestions
-- Provider and model metadata
-- Timing information
-
-## Adding a New Provider
-
-The `Agent` class in `supervisor.py` dispatches on `self.provider`. To add a new one:
-
-1. Add the provider name to the `Provider` type in `config.py`
-2. Add its env-var name and default model to the lookup dicts
-3. Add a `_call_<provider>()` method in the `Agent` class
-4. Wire it in `run()`
-
-That's it — the entire Supervisor orchestrator stays unchanged.
-
-## References
-
+- [Morning Brief: AI Workflows (July 24, 2026)](https://github.com/TheRealVincentSordo/ai-workflows/blob/main/multi-agent-supervisor/README.md)
+- [Morning Brief: AI Workflows (July 25, 2026)](https://github.com/TheRealVincentSordo/ai-workflows/blob/main/multi-agent-pipeline/README.md)
 - [Building Effective Agents — Anthropic](https://www.anthropic.com/engineering/building-effective-agents)
-- [OpenAI vs Anthropic vs Google Agent SDK — TensAI](https://blog.stackademic.com/openai-vs-anthropic-vs-google-agent-sdk-the-brutal-truth-981200082684)
-- [AI Is Moving Beyond Chat — AIViewer](https://aiviewer.ai/guides/ai-workflow-shift-openai-anthropic-google-2026/)
+- [DeepSeek V4 Agentic Token Share — OpenRouter](https://openrouter.ai/blog/insights/deepseek-v4-adoption/)
+- [Multi-Agent AI Architecture in Production — MACGPU](https://macgpu.com/en/blog/2026-0622-multi-agent-ai-architecture-production-guide.html)
 
-## License
+---
 
-MIT
+## 📄 License
+
+MIT — see individual workflow directories for details.

@@ -49,7 +49,7 @@ def main():
     )
     parser.add_argument(
         "--provider",
-        default="anthropic",
+        default="deepseek",
         choices=SUPPORTED_PROVIDERS,
         help=f"LLM provider (default: anthropic). Supported: {', '.join(SUPPORTED_PROVIDERS)}",
     )
