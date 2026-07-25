@@ -273,6 +273,7 @@ def main():
     # --- Authenticate & publish ----------------------------------------------
     try:
         from substack import Api
+        from substack.post import Post
     except ImportError:
         print("❌ ERROR: python-substack not installed.")
         print("   Run: pip install python-substack")
@@ -284,28 +285,48 @@ def main():
 
     api = Api(**auth_kwargs)
 
-    # Create the draft
-    result = api.create_draft_from_markdown(
+    # Get the user ID
+    user_id = api.get_user_id()
+    print(f"   User ID: {user_id}")
+
+    # Build the post from Markdown (using low-level API)
+    post = Post(
         title=args.title,
-        subtitle=args.subtitle or None,
-        markdown=final_body,
-        tags=tags if tags else None,
-        slug=slug,
-        search_engine_title=args.seo_title or args.title,
-        search_engine_description=args.seo_description or (
-            f"Daily AI workflow brief for {date_str}. Best workflow pick with "
-            f"production-ready code on GitHub."
-        ),
+        subtitle=args.subtitle or "",
+        user_id=user_id,
         audience="everyone",
         write_comment_permissions="everyone",
     )
 
-    draft_id = result.get("draft", {}).get("id")
+    # Convert Markdown to Substack draft format
+    post.from_markdown(final_body, api=api)
+
+    # Set SEO metadata and slug via the draft object
+    draft_obj = post.get_draft()
+    if args.seo_title:
+        draft_obj["search_engine_title"] = args.seo_title
+    if args.seo_description:
+        draft_obj["search_engine_description"] = args.seo_description
+    if slug:
+        draft_obj["slug"] = slug
+
+    # Create the draft via API
+    result = api.post_draft(draft_obj)
+    draft_id = result.get("id")
     if not draft_id:
         print(f"❌ ERROR: Failed to create draft. Response: {result}")
         sys.exit(1)
 
     print(f"✅ Draft created: ID={draft_id}")
+
+    # Add tags (if any)
+    if tags:
+        for tag in tags:
+            try:
+                api.add_tag_to_post(draft_id, tag)
+                print(f"   🏷  Tagged: {tag}")
+            except Exception as e:
+                print(f"   ⚠️  Tag '{tag}' failed: {e}")
 
     # Prepublish (required before publishing)
     api.prepublish_draft(draft_id)
@@ -321,8 +342,9 @@ def main():
         print(f"🚀 Published! ({send_str})")
         print(f"   View at: {auth_kwargs['publication_url']}/p/{slug}")
     else:
+        pub_url = auth_kwargs.get("publication_url", "")
         print(f"📄 Draft saved (not published).")
-        print(f"   Edit at: {auth_kwargs['publication_url']}/publish/post/{draft_id}")
+        print(f"   Edit at: {pub_url}/publish/post/{draft_id}")
 
     print("\n✅ Done!")
 
