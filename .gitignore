@@ -8,3 +8,4 @@ output/
 
 # Substack credentials — never commit
 .env
+published_workflows.json

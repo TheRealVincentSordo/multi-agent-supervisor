@@ -1,32 +1,21 @@
 #!/usr/bin/env python3
 """
-Publish a Markdown post to Substack.
+Publish a Markdown post to Substack from the daily Morning Brief.
 
 Part of the ai-workflows daily automation: takes the morning brief's
-Best Workflow Pick content and publishes it to a Substack newsletter,
-linking back to the ai-workflows GitHub repo.
+5 article summaries and Best Workflow Pick, publishes to a Substack
+newsletter with a reader-friendly structure, and links back to the
+ai-workflows GitHub repo.
 
 Usage:
-    # Publish from a Markdown file (with title taken from first heading)
-    python substack_publish.py post.md --title "My Post Title"
-
-    # Dry-run: create draft but don't publish
     python substack_publish.py post.md --title "My Post" --dry-run
-
-    # Publish immediately and send email to subscribers
     python substack_publish.py post.md --title "My Post" --publish --send
-
-    # Custom tags, slug, SEO metadata
-    python substack_publish.py post.md \\
-        --title "Best AI Workflow" \\
-        --subtitle "July 25, 2026" \\
-        --tag ai --tag workflows \\
-        --slug best-ai-workflow-2026-07-25 \\
-        --publish
 """
 
 import argparse
+import json
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -37,40 +26,36 @@ from typing import Optional
 # ---------------------------------------------------------------------------
 try:
     from dotenv import load_dotenv
-    load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+    load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 except ImportError:
-    pass  # dotenv not installed — env vars must be set manually
+    pass
 
+
+# ---------------------------------------------------------------------------
+# Authentication
+# ---------------------------------------------------------------------------
 
 def resolve_auth() -> dict:
-    """Resolve Substack authentication from environment variables.
-
-    Returns a dict of kwargs for substack.Api().
-    Supports email/password or cookie-based auth.
-    """
+    """Resolve Substack authentication from environment variables."""
     publication_url = os.getenv("SUBSTACK_PUBLICATION_URL")
     if not publication_url:
         print("❌ ERROR: SUBSTACK_PUBLICATION_URL not set in .env")
-        print("   Copy .env.example to .env and fill in your Substack URL.")
         sys.exit(1)
 
     kwargs: dict = {"publication_url": publication_url}
 
-    # Method 1: Cookie string (preferred for unattended automation)
     cookie_string = os.getenv("SUBSTACK_COOKIE_STRING")
     if cookie_string:
         kwargs["cookies_string"] = cookie_string
         print(f"🔐 Authenticating via cookie string → {publication_url}")
         return kwargs
 
-    # Method 2: Cookie JSON file
     cookies_path = os.getenv("SUBSTACK_COOKIES_PATH")
     if cookies_path and os.path.exists(cookies_path):
         kwargs["cookies_path"] = cookies_path
         print(f"🔐 Authenticating via cookies file → {publication_url}")
         return kwargs
 
-    # Method 3: Email + password
     email = os.getenv("SUBSTACK_EMAIL")
     password = os.getenv("SUBSTACK_PASSWORD")
     if email and password:
@@ -79,114 +64,214 @@ def resolve_auth() -> dict:
         print(f"🔐 Authenticating as {email} → {publication_url}")
         return kwargs
 
-    print("❌ ERROR: No Substack credentials found.")
-    print("   Set one of these in .env:")
-    print("     - SUBSTACK_COOKIE_STRING  (recommended)")
-    print("     - SUBSTACK_COOKIES_PATH")
-    print("     - SUBSTACK_EMAIL + SUBSTACK_PASSWORD")
+    print("❌ ERROR: No Substack credentials found in .env")
     sys.exit(1)
 
 
-def extract_brief_date(brief_path: str) -> str:
-    """Extract the date from a morning brief file.
+# ---------------------------------------------------------------------------
+# Content extraction from the morning brief
+# ---------------------------------------------------------------------------
 
-    Looks for the ``**July 24, 2026**`` line near the top of the file.
-    Returns a formatted date string like ``"July 24, 2026"``.
-    Falls back to today's date if parsing fails.
-    """
-    import re
-    try:
-        raw = Path(brief_path).read_text()
-    except (IOError, OSError):
-        return datetime.now().strftime("%B %d, %Y")
-
+def extract_date(raw: str) -> str:
+    """Extract the date from a morning brief — the ``**July 24, 2026**`` line."""
     for line in raw.split("\n"):
         m = re.search(r"\*\*([A-Z][a-z]+ \d{1,2}, \d{4})\*\*", line)
         if m:
             return m.group(1)
-
     return datetime.now().strftime("%B %d, %Y")
 
 
-def strip_frontmatter(markdown: str) -> str:
-    """Strip YAML frontmatter / leading metadata from markdown content.
+def extract_articles(raw: str) -> str:
+    """Extract all 5 article summaries from the brief.
 
-    The morning brief format has header lines like '# ☀️ Morning Brief...'
-    followed by dates and separators. We strip everything before the
-    'Best Workflow Pick' section.
+    Returns a single Markdown string containing the intro paragraph
+    and all five article sections (## #1 through ## #5), minus any
+    GFM tables (which Substack can't render).
     """
-    lines = markdown.split("\n")
-    start_idx = 0
-
-    # Try to find the "Best Workflow Pick" or "🏆" marker
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped.startswith("## 🏆") or stripped.startswith("🏆"):
-            start_idx = i
-            break
-        # Also look for "Best Workflow Pick" heading
-        if "Best Workflow Pick" in stripped and stripped.startswith("##"):
-            start_idx = i
-            break
-
-    if start_idx > 0:
-        return "\n".join(lines[start_idx:])
-
-    # Fallback: strip just the title/date header lines
-    for i, line in enumerate(lines):
-        if line.strip().startswith("---"):
-            start_idx = i + 1
-            break
-    if start_idx == 0:
-        # Strip first heading + date line if present
-        if lines and lines[0].startswith("# "):
-            start_idx = 1
-            if len(lines) > 1 and lines[1].startswith("**"):
-                start_idx = 2
-
-    return "\n".join(lines[start_idx:])
-
-
-def strip_trailer(markdown: str) -> str:
-    """Strip trailing sections that don't make sense in a newsletter.
-
-    Removes everything from a ``## 🚀 Next Step`` heading or
-    ``**Would you like me to create a new task`` line onward.
-    These are CTA prompts for the morning brief user, not newsletter readers.
-    """
-    lines = markdown.split("\n")
-    cut_idx = len(lines)
+    lines = raw.split("\n")
+    start = None
+    end = None
 
     for i, line in enumerate(lines):
         stripped = line.strip()
-
-        # Stop at "Next Step" sections
-        if stripped.startswith("## 🚀 Next Step") or stripped.startswith("## 🚀 Next"):
-            cut_idx = i
+        # Start at the intro paragraph after "Below are the top 5 articles"
+        if stripped == "Below are the top 5 articles shaping the conversation right now.":
+            start = i + 1  # skip that line, start at ---
+        # End at the Best Workflow Pick / trophy marker
+        if stripped.startswith("## 🏆") and start is not None:
+            end = i
+            break
+        if "Best Workflow Pick" in stripped and stripped.startswith("##") and start is not None:
+            end = i
             break
 
-        # Stop at "Would you like me to..." CTAs
-        if "Would you like me to create" in stripped:
-            cut_idx = i
+    if start is None:
+        return ""  # no articles section found
+
+    if end is None:
+        end = len(lines)
+
+    articles_md = "\n".join(lines[start:end]).strip()
+
+    # Remove any GFM tables (Substack can't render them)
+    articles_md = _strip_tables(articles_md)
+
+    # Normalize: ensure blank lines after article headings.
+    # Substack's parser merges heading text with following lines
+    # when there's no blank line separator.
+    articles_md = _normalize_article_headings(articles_md)
+
+    return articles_md
+
+
+def _normalize_article_headings(markdown: str) -> str:
+    """Insert blank lines after article headings (## #N — Title).
+
+    Without blank lines, Substack's from_markdown merges the heading
+    with the following ``**Source:**``, ``**Published:**``, and
+    ``**Link:**`` metadata lines into a single giant heading node.
+    """
+    lines = markdown.split("\n")
+    result: list[str] = []
+
+    for i, line in enumerate(lines):
+        result.append(line)
+
+        # If this line is an article heading (## #N — ...)
+        # and the next line is NOT blank and NOT another heading,
+        # insert a blank line
+        stripped = line.strip()
+        if re.match(r"^## #\d+\s", stripped):
+            if i + 1 < len(lines):
+                next_line = lines[i + 1].strip()
+                if next_line and not next_line.startswith("#"):
+                    result.append("")
+
+    return "\n".join(result)
+
+
+def extract_best_pick(raw: str) -> str:
+    """Extract the Best Workflow Pick section from the brief.
+
+    Returns only the detailed breakdown — strips the trophy heading
+    and the implementation link since those will be rebuilt.
+    """
+    lines = raw.split("\n")
+    start = None
+
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("## 🏆") or (
+            "Best Workflow Pick" in stripped and stripped.startswith("##")
+        ):
+            start = i
             break
 
-    if cut_idx < len(lines):
-        # Also strip trailing empty lines after the cut
-        while cut_idx > 0 and lines[cut_idx - 1].strip() == "":
-            cut_idx -= 1
-        return "\n".join(lines[:cut_idx]).rstrip() + "\n"
+    if start is None:
+        return ""
 
-    return markdown
+    # Skip the trophy heading line itself
+    start += 1
+
+    # Also skip the implementation link line (📁 or 👉 Code)
+    while start < len(lines) and (
+        lines[start].strip().startswith("**👉")
+        or lines[start].strip().strip("*- ").startswith("Code:")
+        or lines[start].strip().startswith("> 📁")
+    ):
+        start += 1
+
+    # Skip blank lines
+    while start < len(lines) and lines[start].strip() == "":
+        start += 1
+
+    # Extract until Key Takeaway or Next Step
+    end = len(lines)
+    for i in range(start, len(lines)):
+        stripped = lines[i].strip()
+        if stripped.startswith("## 🚀 Key Takeaway") or stripped.startswith("## 🚀 Next Step"):
+            end = i
+            break
+
+    pick_md = "\n".join(lines[start:end]).rstrip()
+
+    # Strip trailing blank lines
+    while pick_md.endswith("\n"):
+        pick_md = pick_md[:-1]
+
+    return pick_md
+
+
+def extract_takeaway(raw: str) -> str:
+    """Extract the Key Takeaway section from the brief."""
+    lines = raw.split("\n")
+    start = None
+
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("## 🚀 Key Takeaway"):
+            start = i + 1  # skip heading
+            break
+
+    if start is None:
+        return ""
+
+    # Skip blank lines after heading
+    while start < len(lines) and lines[start].strip() == "":
+        start += 1
+
+    end = len(lines)
+    for i in range(start, len(lines)):
+        stripped = lines[i].strip()
+        if stripped.startswith("## 🚀 Next Step"):
+            end = i
+            break
+
+    return "\n".join(lines[start:end]).strip()
+
+
+def extract_github_link(raw: str) -> str:
+    """Extract the implementation subdirectory link from the brief header."""
+    for line in raw.split("\n"):
+        m = re.search(r"\[ai-workflows/([^\]]+)\]\(([^)]+)\)", line)
+        if m:
+            return m.group(2)
+    return "https://github.com/TheRealVincentSordo/ai-workflows"
+
+
+# ---------------------------------------------------------------------------
+# Substack Markdown compatibility fixes
+# ---------------------------------------------------------------------------
+
+def _strip_tables(markdown: str) -> str:
+    """Remove GFM pipe tables from Markdown (Substack doesn't support them)."""
+    lines = markdown.split("\n")
+    result: list[str] = []
+    in_table = False
+    i = 0
+
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+
+        # Detect table start: line starts and ends with |
+        if stripped.startswith("|") and stripped.endswith("|"):
+            if not in_table:
+                in_table = True
+            i += 1
+            continue
+
+        if in_table:
+            in_table = False
+
+        result.append(line)
+        i += 1
+
+    return "\n".join(result)
 
 
 def _convert_tables_to_bullets(markdown: str) -> str:
-    """Convert GFM tables to bullet lists (Substack doesn't support tables).
-
-    Detects pipe-separated table blocks and converts each data row to a
-    ``- **column1** — column2`` bullet.
-    """
-    import re
-
+    """Convert GFM tables to bullet lists (Substack doesn't support tables)."""
     lines = markdown.split("\n")
     result: list[str] = []
     i = 0
@@ -194,66 +279,42 @@ def _convert_tables_to_bullets(markdown: str) -> str:
     while i < len(lines):
         line = lines[i].strip()
 
-        # Detect table: line has pipes, and next line is a separator row
         if line.startswith("|") and line.endswith("|") and i + 1 < len(lines):
             next_line = lines[i + 1].strip()
             if re.match(r"^\|[-\s|:]+\|$", next_line):
-                # This is a header + separator — skip them, convert data rows
                 i += 2
                 while i < len(lines) and lines[i].strip().startswith("|"):
                     data_line = lines[i].strip()
                     cells = [c.strip() for c in data_line.split("|")[1:-1]]
                     if len(cells) >= 2:
-                        # Strip bold markers from cell values for cleaner output
                         cell1 = re.sub(r"^\*\*(.+?)\*\*$", r"\1", cells[0])
                         cell2 = re.sub(r"^\*\*(.+?)\*\*$", r"\1", cells[1])
                         result.append(f"- **{cell1}** — {cell2}")
                     i += 1
                 continue
-
         result.append(lines[i])
         i += 1
-
     return "\n".join(result)
 
 
 def _fix_bold_links(markdown: str) -> str:
-    """Strip bold markers from around lines that contain markdown links.
-
-    Substack's parser breaks when ``**`` wraps a ``[]()`` link element.
-    Patterns like ``**👉 Code: [text](url)**`` must become
-    ``👉 Code: [text](url)`` to render correctly.
-    """
-    import re
-
+    """Strip bold markers from around lines that contain markdown links."""
     lines = markdown.split("\n")
     for idx in range(len(lines)):
         line = lines[idx]
-        # Only process lines that contain a markdown link
         if re.search(r"\[.+?\]\(.+?\)", line):
             stripped = line.strip()
-            # Strip ** from start and end (handle multiple ** pairs)
             while stripped.startswith("**") and stripped.endswith("**"):
                 inner = stripped[2:-2].strip()
                 if inner == stripped:
-                    break  # no progress — avoid infinite loop
+                    break
                 stripped = inner
             lines[idx] = stripped
     return "\n".join(lines)
 
 
 def _fix_bullet_lists(markdown: str) -> str:
-    """Insert double newlines between consecutive bullet items.
-
-    Substack's ``from_markdown`` crash on multi-line bullet lists
-    (consecutive ``\\n- `` lines). Separating bullets with blank lines
-    makes each one an independent paragraph block, bypassing the bug.
-
-    Also fixes ``text:\\n- bullet`` patterns by adding a blank line
-    before the first bullet after a colon-terminated line.
-    """
-    import re
-
+    """Insert double newlines between consecutive bullet items."""
     lines = markdown.split("\n")
     result: list[str] = []
 
@@ -262,18 +323,14 @@ def _fix_bullet_lists(markdown: str) -> str:
         is_bullet = bool(re.match(r"^[-*]\s", stripped))
 
         if is_bullet and result:
-            # If the previous line was also a bullet, insert blank line
             prev_stripped = result[-1].strip()
             prev_is_bullet = bool(re.match(r"^[-*]\s", prev_stripped))
-            # Or if the previous line ends with a colon (text: pattern)
             prev_is_colon = prev_stripped.endswith(":")
-
             if prev_is_bullet or prev_is_colon:
                 result.append("")
 
         result.append(line)
 
-    # Strip trailing blank lines
     while result and result[-1].strip() == "":
         result.pop()
 
@@ -281,48 +338,154 @@ def _fix_bullet_lists(markdown: str) -> str:
 
 
 def _ensure_bare_links(markdown: str) -> str:
-    """Append bare URLs after markdown links for Substack compatibility.
-
-    Substack's client-side renderer sometimes fails to make markdown links
-    clickable. This adds a plain URL on the next line after any markdown
-    link so there's always a clickable fallback — but only for GitHub links
-    (to avoid cluttering the post).
-
-    Example:
-        📁 **Code on GitHub:** [url](url)
-
-    becomes:
-        📁 **Code on GitHub:** [url](url)
-        https://github.com/...
-
-    This is invisible in the text unless the markdown link fails to render.
-    """
-    import re
-
+    """Append bare URLs after GitHub markdown links for clickable fallback."""
     lines = markdown.split("\n")
     result: list[str] = []
 
-    for i, line in enumerate(lines):
+    for line in lines:
         result.append(line)
-
-        # Find all markdown links in this line
         urls = re.findall(r"\[.+?\]\((https?://[^\)]+)\)", line)
         for url in urls:
-            # Only append GitHub links as fallback (not cluttering with every link)
             if "github.com/TheRealVincentSordo/ai-workflows" in url:
                 result.append(f"↳ {url}")
-                break  # one fallback per line is enough
-
+                break
     return "\n".join(result)
 
 
-def build_post_body(markdown_content: str, github_link: str, date_str: str) -> str:
-    """Build the final Substack post body from the morning brief content.
+def _apply_substack_fixes(markdown: str) -> str:
+    """Apply all Substack-specific Markdown compatibility fixes."""
+    md = _convert_tables_to_bullets(markdown)
+    md = _fix_bold_links(md)
+    md = _fix_bullet_lists(md)
+    md = _ensure_bare_links(md)
+    return md
 
-    Adds a header with links back to the GitHub repo, then applies
-    Substack-specific Markdown fixes (tables → bullets, bold-link cleanup,
-    bullet list spacing, bare-link fallbacks).
+
+# ---------------------------------------------------------------------------
+# Deduplication tracking
+# ---------------------------------------------------------------------------
+
+DEDUP_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "published_workflows.json")
+
+
+def _load_published() -> dict:
+    """Load the published workflows tracking file."""
+    if not os.path.exists(DEDUP_FILE):
+        return {"workflows": []}
+    try:
+        with open(DEDUP_FILE) as f:
+            return json.load(f)
+    except (json.JSONDecodeError, IOError):
+        return {"workflows": []}
+
+
+def check_dedup(workflow_name: str, github_link: str) -> Optional[dict]:
+    """Check if this workflow pattern has already been published.
+
+    Returns the existing entry dict if found, None otherwise.
+    Matches on both name similarity and GitHub subdirectory.
     """
+    data = _load_published()
+    name_key = workflow_name.lower().strip()
+
+    for entry in data.get("workflows", []):
+        existing_name = entry.get("name", "").lower().strip()
+        existing_link = entry.get("github_link", "")
+
+        # Match by GitHub link (most reliable)
+        if existing_link and existing_link == github_link:
+            return entry
+
+        # Match by name similarity (fuzzy)
+        if name_key == existing_name:
+            return entry
+
+        # Match if one is contained in the other
+        if name_key in existing_name or existing_name in name_key:
+            return entry
+
+    return None
+
+
+def record_published(workflow_name: str, github_link: str, date_str: str, slug: str) -> None:
+    """Record a published workflow to the tracking file."""
+    data = _load_published()
+    data["workflows"].append({
+        "name": workflow_name,
+        "github_link": github_link,
+        "date": date_str,
+        "slug": slug,
+        "published_at": datetime.utcnow().isoformat() + "Z",
+    })
+
+    # Keep only last 100 entries
+    if len(data["workflows"]) > 100:
+        data["workflows"] = data["workflows"][-100:]
+
+    with open(DEDUP_FILE, "w") as f:
+        json.dump(data, f, indent=2)
+
+
+# ---------------------------------------------------------------------------
+# Post body builder
+# ---------------------------------------------------------------------------
+
+def build_post_body(
+    articles_md: str,
+    best_pick_md: str,
+    takeaway_md: str,
+    github_link: str,
+    date_str: str,
+    brief_intro: str = "",
+) -> str:
+    """Build the final Substack post body.
+
+    Structure:
+      1. Header with date and GitHub links
+      2. Today's Top 5 AI Workflow Articles
+      3. Why this workflow was our best pick
+      4. Best Workflow Pick deep-dive
+      5. Key Takeaway
+    """
+
+    # --- Brief intro (hook) --------------------------------------------------
+    intro = ""
+
+    # Use the brief's intro paragraph if available, otherwise craft one
+    if brief_intro:
+        intro = brief_intro.strip() + "\n\n"
+    else:
+        intro = (
+            f"Each day we scan the latest AI workflow research from OpenAI, "
+            f"Anthropic, Google, DeepSeek, and the startup ecosystem. "
+            f"Here are the 5 articles that shaped today's analysis, followed by "
+            f"our top workflow pick with production-ready code on GitHub.\n\n"
+        )
+
+    # --- Why this pick section -----------------------------------------------
+    # Extract the "Based on all 5 articles" line if present, or generate one
+    why_lines = []
+    found_rationale = False
+    for line in best_pick_md.split("\n"):
+        stripped = line.strip()
+        if "Based on all 5 articles" in stripped and "**" in stripped:
+            why_lines.append(stripped)
+            found_rationale = True
+            break
+        if "single most impactful" in stripped:
+            why_lines.append(stripped)
+            found_rationale = True
+            break
+
+    why_section = ""
+    if found_rationale:
+        why_section = (
+            "\n\n**Why we chose this workflow today:**\n\n"
+            + "\n".join(why_lines)
+            + "\n\n---\n"
+        )
+
+    # --- Main header ---------------------------------------------------------
     header = f"""*Daily AI Workflow Brief — {date_str}*
 
 📁 **Code on GitHub:** [{github_link}]({github_link})
@@ -332,104 +495,94 @@ def build_post_body(markdown_content: str, github_link: str, date_str: str) -> s
 
 """
 
-    body = header + markdown_content
+    # --- Assemble ------------------------------------------------------------
+    sections: list[str] = []
 
-    # Apply Substack compatibility fixes (order matters)
-    body = _convert_tables_to_bullets(body)
-    body = _fix_bold_links(body)
-    body = _fix_bullet_lists(body)
-    body = _ensure_bare_links(body)
+    # Header
+    sections.append(header)
+
+    # Intro + Article summaries
+    if articles_md:
+        sections.append("## 📋 Today's Top 5 AI Workflow Articles\n")
+        sections.append(intro)
+        sections.append(articles_md)
+        sections.append("\n---\n")
+
+    # Why we chose rationale
+    if why_section:
+        sections.append(why_section)
+
+    # --- Best Workflow Pick (deep dive)
+    if best_pick_md:
+        sections.append("## 🏆 Best Workflow Pick\n")
+        sections.append(best_pick_md)
+
+    # Key Takeaway
+    if takeaway_md:
+        sections.append("\n---\n\n## 🚀 Key Takeaway\n")
+        sections.append(takeaway_md)
+
+    body = "\n".join(sections)
+
+    # Apply Substack compatibility fixes
+    body = _apply_substack_fixes(body)
 
     return body
 
 
+# ---------------------------------------------------------------------------
+# Main entry point
+# ---------------------------------------------------------------------------
+
 def main():
-    parser = argparse.ArgumentParser(
-        description="Publish a Markdown post to Substack"
-    )
-    parser.add_argument(
-        "markdown_file",
-        type=str,
-        help="Path to the Markdown file to publish",
-    )
-    parser.add_argument(
-        "--title", "-t",
-        required=True,
-        type=str,
-        help="Post title",
-    )
-    parser.add_argument(
-        "--subtitle", "-s",
-        type=str,
-        default="",
-        help="Post subtitle (optional)",
-    )
-    parser.add_argument(
-        "--tag",
-        action="append",
-        dest="tags",
-        default=[],
-        help="Tag to apply (repeat for multiple). Defaults from SUBSTACK_DEFAULT_TAGS.",
-    )
-    parser.add_argument(
-        "--slug",
-        type=str,
-        default="",
-        help="URL slug (auto-generated from title if omitted)",
-    )
-    parser.add_argument(
-        "--github-link",
-        type=str,
-        default="",
-        help="Link to the workflow subdirectory on GitHub",
-    )
-    parser.add_argument(
-        "--publish",
-        action="store_true",
-        help="Publish immediately (otherwise creates draft only)",
-    )
-    parser.add_argument(
-        "--send",
-        action="store_true",
-        help="Send email to subscribers on publish (requires --publish)",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Print what would be published without actually doing it",
-    )
-    parser.add_argument(
-        "--no-strip",
-        action="store_true",
-        help="Don't strip frontmatter — publish the full Markdown as-is",
-    )
-    parser.add_argument(
-        "--seo-title",
-        type=str,
-        default="",
-        help="SEO title (defaults to post title)",
-    )
-    parser.add_argument(
-        "--seo-description",
-        type=str,
-        default="",
-        help="SEO description",
-    )
+    parser = argparse.ArgumentParser(description="Publish a Markdown post to Substack")
+    parser.add_argument("markdown_file", type=str, help="Path to the morning brief Markdown file")
+    parser.add_argument("--title", "-t", required=True, type=str, help="Post title")
+    parser.add_argument("--subtitle", "-s", type=str, default="", help="Post subtitle")
+    parser.add_argument("--tag", action="append", dest="tags", default=[], help="Tag (repeatable)")
+    parser.add_argument("--slug", type=str, default="", help="URL slug (auto-generated if omitted)")
+    parser.add_argument("--github-link", type=str, default="", help="GitHub subdirectory link")
+    parser.add_argument("--publish", action="store_true", help="Publish immediately")
+    parser.add_argument("--send", action="store_true", help="Email subscribers on publish")
+    parser.add_argument("--dry-run", action="store_true", help="Preview without publishing")
+    parser.add_argument("--no-dedup", action="store_true", help="Skip deduplication check")
+    parser.add_argument("--seo-title", type=str, default="", help="SEO title")
+    parser.add_argument("--seo-description", type=str, default="", help="SEO description")
 
     args = parser.parse_args()
 
-    # --- Read Markdown -------------------------------------------------------
+    # --- Read the brief ------------------------------------------------------
     md_path = Path(args.markdown_file)
     if not md_path.exists():
         print(f"❌ ERROR: File not found: {args.markdown_file}")
         sys.exit(1)
 
-    markdown_content = md_path.read_text()
+    raw = md_path.read_text()
 
-    # --- Process content -----------------------------------------------------
-    if not args.no_strip:
-        markdown_content = strip_frontmatter(markdown_content)
-        markdown_content = strip_trailer(markdown_content)
+    # --- Extract content sections --------------------------------------------
+    date_str = extract_date(raw)
+    articles_md = extract_articles(raw)
+    best_pick_md = extract_best_pick(raw)
+    takeaway_md = extract_takeaway(raw)
+    github_link = args.github_link or extract_github_link(raw)
+
+    # Extract the intro paragraph from the brief
+    intro_lines = []
+    in_intro = False
+    for line in raw.split("\n"):
+        stripped = line.strip()
+        if stripped == "Below are the top 5 articles shaping the conversation right now.":
+            break
+        if in_intro:
+            if stripped == "":
+                break
+            intro_lines.append(stripped)
+        if stripped.startswith("The AI") and "**" in stripped:
+            in_intro = True
+            intro_lines.append(stripped)
+    brief_intro = " ".join(intro_lines).strip()
+    # Normalize bold markers
+    brief_intro = brief_intro.replace("**", "").strip()
 
     # --- Resolve tags --------------------------------------------------------
     tags = args.tags
@@ -437,26 +590,40 @@ def main():
         default_tags = os.getenv("SUBSTACK_DEFAULT_TAGS", "")
         tags = [t.strip() for t in default_tags.split(",") if t.strip()]
 
-    # --- Resolve date from the brief file, not today's clock -----------------
-    date_str = extract_brief_date(args.markdown_file)
     # --- Resolve slug --------------------------------------------------------
     slug = args.slug or ""
     if not slug:
-        # Auto-generate from title: lowercase, replace spaces/special chars with hyphens
         slug = args.title.lower()
         slug = "".join(c if c.isalnum() or c == "-" else "-" for c in slug.replace(" ", "-"))
         slug = "-".join(part for part in slug.split("-") if part)
-        # Add date prefix from the brief
         try:
             date_obj = datetime.strptime(date_str, "%B %d, %Y")
-            date_prefix = date_obj.strftime("%Y-%m-%d")
+            slug = f"{date_obj.strftime('%Y-%m-%d')}-{slug[:50]}"
         except ValueError:
-            date_prefix = datetime.now().strftime("%Y-%m-%d")
-        slug = f"{date_prefix}-{slug[:50]}"
+            slug = f"{datetime.now().strftime('%Y-%m-%d')}-{slug[:50]}"
 
-    # --- Build body with GitHub link -----------------------------------------
-    github_link = args.github_link or "https://github.com/TheRealVincentSordo/ai-workflows"
-    final_body = build_post_body(markdown_content, github_link, date_str)
+    # --- Deduplication check -------------------------------------------------
+    workflow_name = args.title
+    if not args.no_dedup:
+        existing = check_dedup(workflow_name, github_link)
+        if existing:
+            print(f"⚠️  DUPLICATE DETECTED: This workflow was already published!")
+            print(f"   Name:  {existing.get('name')}")
+            print(f"   Date:  {existing.get('date')}")
+            print(f"   Slug:  {existing.get('slug')}")
+            print(f"   Link:  {existing.get('github_link')}")
+            print(f"\n   Use --no-dedup to force-publish anyway.")
+            sys.exit(1)
+
+    # --- Build body ----------------------------------------------------------
+    final_body = build_post_body(
+        articles_md=articles_md,
+        best_pick_md=best_pick_md,
+        takeaway_md=takeaway_md,
+        github_link=github_link,
+        date_str=date_str,
+        brief_intro=brief_intro,
+    )
 
     # --- Dry-run mode --------------------------------------------------------
     if args.dry_run:
@@ -466,16 +633,19 @@ def main():
         print(f"\nTitle:    {args.title}")
         if args.subtitle:
             print(f"Subtitle: {args.subtitle}")
+        print(f"Date:     {date_str}")
         print(f"Slug:     {slug}")
         print(f"Tags:     {', '.join(tags) if tags else '(none)'}")
         print(f"Publish:  {'Yes' if args.publish else 'No (draft only)'}")
         if args.publish:
             print(f"Send:     {'Yes' if args.send else 'No (silent publish)'}")
-        print(f"Source:   {args.markdown_file}")
+        print(f"Articles: {len(articles_md)} chars")
+        print(f"BestPick: {len(best_pick_md)} chars")
+        print(f"Takeaway: {len(takeaway_md)} chars")
         print(f"Body:     {len(final_body)} chars")
-        print(f"\n--- Preview (first 500 chars) ---")
-        print(final_body[:500])
-        print("---")
+        print(f"\n--- Preview (first 800 chars) ---")
+        print(final_body[:800])
+        print("\n---")
         return
 
     # --- Authenticate & publish ----------------------------------------------
@@ -490,14 +660,14 @@ def main():
     auth_kwargs = resolve_auth()
 
     print(f"\n📝 Creating {'draft' if not args.publish else 'post'}...")
+    print(f"   Date:     {date_str}")
+    print(f"   Articles: {len(articles_md)} chars")
+    print(f"   Body:     {len(final_body)} chars")
 
     api = Api(**auth_kwargs)
-
-    # Get the user ID
     user_id = api.get_user_id()
-    print(f"   User ID: {user_id}")
+    print(f"   User ID:  {user_id}")
 
-    # Build the post from Markdown (using low-level API)
     post = Post(
         title=args.title,
         subtitle=args.subtitle or "",
@@ -506,11 +676,9 @@ def main():
         write_comment_permissions="everyone",
     )
 
-    # Convert Markdown to Substack draft format
     post.from_markdown(final_body, api=api)
-
-    # Set SEO metadata and slug via the draft object
     draft_obj = post.get_draft()
+
     if args.seo_title:
         draft_obj["search_engine_title"] = args.seo_title
     if args.seo_description:
@@ -518,7 +686,6 @@ def main():
     if slug:
         draft_obj["slug"] = slug
 
-    # Create the draft via API
     result = api.post_draft(draft_obj)
     draft_id = result.get("id")
     if not draft_id:
@@ -527,7 +694,6 @@ def main():
 
     print(f"✅ Draft created: ID={draft_id}")
 
-    # Add tags (if any)
     if tags:
         for tag in tags:
             try:
@@ -536,19 +702,18 @@ def main():
             except Exception as e:
                 print(f"   ⚠️  Tag '{tag}' failed: {e}")
 
-    # Prepublish (required before publishing)
     api.prepublish_draft(draft_id)
     print(f"✅ Draft pre-published (validated)")
 
     if args.publish:
-        api.publish_draft(
-            draft_id,
-            send=args.send,
-            share_automatically=False,
-        )
+        api.publish_draft(draft_id, send=args.send, share_automatically=False)
         send_str = "email sent" if args.send else "silent"
         print(f"🚀 Published! ({send_str})")
         print(f"   View at: {auth_kwargs['publication_url']}/p/{slug}")
+
+        # Record to dedup tracking
+        record_published(workflow_name, github_link, date_str, slug)
+        print(f"   📋 Recorded to {DEDUP_FILE}")
     else:
         pub_url = auth_kwargs.get("publication_url", "")
         print(f"📄 Draft saved (not published).")
