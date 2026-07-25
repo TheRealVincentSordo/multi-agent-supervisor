@@ -119,6 +119,9 @@ def extract_articles(raw: str) -> str:
     # Truncate summaries and strip "Why valuable" sections
     articles_md = _truncate_article_summaries(articles_md)
 
+    # Strip --- separators (they break Substack heading parsing)
+    articles_md = _strip_horizontal_rules(articles_md)
+
     # Normalize: ensure blank lines after headings
     articles_md = _normalize_headings(articles_md)
 
@@ -126,18 +129,12 @@ def extract_articles(raw: str) -> str:
 
 
 def _demote_article_headings(markdown: str) -> str:
-    """Convert article headings from H2 (## #N) to H3 (### #N).
-
-    The morning brief uses H2 for all section headings including articles.
-    On Substack we want a clearer hierarchy: H2 for section titles,
-    H3 for individual articles.
-    """
+    """Convert article headings from H2 (## #N) to H3 (### #N)."""
     lines = markdown.split("\n")
     result: list[str] = []
 
     for line in lines:
         if re.match(r"^## #\d+\s", line.strip()):
-            # Change ## to ###
             result.append("#" + line)
         else:
             result.append(line)
@@ -145,25 +142,53 @@ def _demote_article_headings(markdown: str) -> str:
     return "\n".join(result)
 
 
-def _normalize_headings(markdown: str) -> str:
-    """Insert blank lines after any heading followed immediately by content.
+def _strip_horizontal_rules(markdown: str) -> str:
+    """Remove standalone --- lines that separate articles.
 
-    Without blank lines, Substack's from_markdown merges the heading
-    with the following metadata or bullet lines into a single giant node.
-    Applies to both ## and ### headings.
+    Substack's from_markdown merges a horizontal-rule line (---) with the
+    next heading, consuming it. Removing them fixes articles #2-#5 headings.
+    """
+    lines = markdown.split("\n")
+    result: list[str] = []
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped in ("---", "--- ", " ---"):
+            continue
+        result.append(line)
+
+    return "\n".join(result)
+
+
+def _replace_em_dashes(markdown: str) -> str:
+    """Replace em dashes (U+2014) with simple hyphens."""
+    return markdown.replace("\u2014", "-")
+
+
+def _normalize_headings(markdown: str) -> str:
+    """Ensure blank lines before AND after every heading.
+
+    Without blank lines, Substack's from_markdown merges headings with
+    adjacent content into a single paragraph or heading node.
     """
     lines = markdown.split("\n")
     result: list[str] = []
 
     for i, line in enumerate(lines):
-        result.append(line)
-
         stripped = line.strip()
+
         if re.match(r"^#{2,3}\s", stripped):
-            if i + 1 < len(lines):
-                next_line = lines[i + 1].strip()
-                if next_line and not next_line.startswith("#"):
-                    result.append("")
+            # Ensure blank line BEFORE heading (unless it's the first line)
+            if result and result[-1].strip() != "":
+                result.append("")
+
+            result.append(line)
+
+            # Ensure blank line AFTER heading
+            if i + 1 < len(lines) and lines[i + 1].strip():
+                result.append("")
+        else:
+            result.append(line)
 
     return "\n".join(result)
 
@@ -291,17 +316,16 @@ def extract_best_pick(raw: str) -> str:
     # Skip the trophy heading line itself
     start += 1
 
-    # Also skip the implementation link line (📁 or 👉 Code)
-    while start < len(lines) and (
-        lines[start].strip().startswith("**👉")
-        or lines[start].strip().strip("*- ").startswith("Code:")
-        or lines[start].strip().startswith("> 📁")
-    ):
-        start += 1
-
-    # Skip blank lines
-    while start < len(lines) and lines[start].strip() == "":
-        start += 1
+    # Skip the implementation link line and surrounding blank lines
+    while start < len(lines):
+        stripped = lines[start].strip()
+        if stripped == "" or \
+           stripped.startswith("**👉") or \
+           stripped.strip("*- ").startswith("Code:") or \
+           stripped.startswith("> 📁"):
+            start += 1
+        else:
+            break
 
     # Extract until Key Takeaway or Next Step
     end = len(lines)
@@ -559,106 +583,123 @@ def build_post_body(
     """Build the final Substack post body.
 
     Structure:
-      1. Header with date and GitHub links
-      2. ## 📋 Today's Top 5 AI Workflow Articles (with concise summaries)
-      3. ## 🏆 Best AI Workflow (deep dive, why it wins)
+      1. Header (date + GitHub links)
+      2. ## Today's Top 5 AI Workflow Articles (with H3 per article)
+      3. ## Best AI Workflow (H3: Why This Pattern Wins + deep dive)
       4. ### Suggested Implementation Stack
-      5. ## 🚀 Key Takeaways
+      5. ## Key Takeaways
     """
 
-    # --- Intro ---------------------------------------------------------------
-    intro = ""
-    if brief_intro:
-        intro = brief_intro.strip() + "\n\n"
+    intro = (brief_intro.strip() + "\n\n") if brief_intro else ""
 
-    # --- Why this pick rationale ---------------------------------------------
-    why_lines = []
-    found_rationale = False
+    # --- Split best_pick into sections --------------------------------------
+    # Strip the "Based on all 5 articles..." duplicate — the intro handles that
+    pick_cleaned_lines = []
+    skip_rationale = False
     for line in best_pick_md.split("\n"):
         stripped = line.strip()
-        if "Based on all 5 articles" in stripped and "**" in stripped:
-            why_lines.append(stripped)
-            found_rationale = True
-            break
-        if "single most impactful" in stripped:
-            why_lines.append(stripped)
-            found_rationale = True
-            break
+        # Skip "Based on all 5 articles..." / "single most impactful..." lines
+        if ("Based on all 5 articles" in stripped and "**" in stripped) or \
+           ("single most impactful" in stripped):
+            skip_rationale = True
+            continue
+        # Also skip the workflow name line that follows the rationale
+        if skip_rationale and stripped.startswith("**") and stripped.endswith("**"):
+            skip_rationale = False
+            continue
+        skip_rationale = False
+        pick_cleaned_lines.append(line)
 
-    why_section = ""
-    if found_rationale:
-        why_section = "\n".join(why_lines)
+    pick_cleaned = "\n".join(pick_cleaned_lines).strip()
+    while pick_cleaned.endswith("\n"):
+        pick_cleaned = pick_cleaned[:-1]
 
-    # --- Separate Implementation Stack from best pick deep dive --------------
-    # The best pick includes "Why this pattern wins:" + bullets
-    # and "### Suggested Implementation Stack" + bullets.
-    # We want to keep "Why this pattern wins" under Best AI Workflow
-    # and put the Implementation Stack under its own heading.
-    impl_stack_md = ""
-    pick_without_impl = best_pick_md
-    lines = best_pick_md.split("\n")
+    # Separate "Why this pattern wins" from the numbered step description
+    # and the Implementation Stack
+    lines = pick_cleaned.split("\n")
+    why_wins_start = None
+    why_wins_end = None
     impl_start = None
+
     for i, line in enumerate(lines):
         stripped = line.strip()
+        if re.match(r"^\*?\*?Why this pattern wins:?\*?\*?", stripped):
+            why_wins_start = i
+            continue
         if stripped.startswith("### Suggested Implementation Stack"):
             impl_start = i
             break
+        # Track where the "Why this pattern wins" bullet section ends
+        if why_wins_start is not None and why_wins_end is None:
+            if stripped and not stripped.startswith("-") and not stripped.startswith("*") \
+               and not stripped.startswith("**") and not stripped.startswith("|"):
+                # First non-bullet, non-table line after bullets = end
+                why_wins_end = i
+                # Don't continue — let the impl_start check above catch it
+
+    # Extract deep dive (description of the pattern, before "Why this pattern wins")
+    if why_wins_start is not None:
+        deep_dive_md = "\n".join(lines[:why_wins_start]).rstrip()
+        why_wins_md = "\n".join(lines[why_wins_start:why_wins_end or impl_start or len(lines)]).rstrip()
+    else:
+        deep_dive_md = pick_cleaned
+        why_wins_md = ""
+
+    # Strip "### Suggested Implementation Stack" heading — we add our own
     if impl_start is not None:
-        pick_without_impl = "\n".join(lines[:impl_start]).rstrip()
         impl_stack_md = "\n".join(lines[impl_start:]).strip()
-        # Strip trailing separator lines
-        while impl_stack_md.endswith("\n---") or impl_stack_md.endswith("\n"):
-            impl_stack_md = impl_stack_md.rstrip("\n- ")
-        # Strip the original "### Suggested Implementation Stack" heading
-        # since we add our own (🛠)
         first_line = impl_stack_md.split("\n", 1)[0].strip()
         if first_line.startswith("###"):
             impl_stack_md = impl_stack_md.split("\n", 1)[1].strip() if "\n" in impl_stack_md else ""
+        while impl_stack_md.endswith("\n---") or impl_stack_md.endswith("\n"):
+            impl_stack_md = impl_stack_md.rstrip("\n- ")
+    else:
+        impl_stack_md = ""
 
-    # --- Convert article headings to H3 (smaller) for hierarchy --------------
+    # Replace the first line with a clean H3 heading
+    if why_wins_md:
+        rest = "\n".join(why_wins_md.split("\n")[1:])
+        why_wins_md = "### Why This Pattern Wins" + ("\n" + rest if rest.strip() else "")
+
+    # --- Convert article headings to H3 -------------------------------------
     articles_md = _demote_article_headings(articles_md)
 
     # --- Main header ---------------------------------------------------------
-    header = f"""*Daily AI Workflow Brief — {date_str}*
+    header = f"""*Daily AI Workflow Brief -- {date_str}*
 
-📁 **Code on GitHub:** [{github_link}]({github_link})
-🏗️ **Full repo:** [ai-workflows](https://github.com/TheRealVincentSordo/ai-workflows)
-
----
+Code on GitHub: [{github_link}]({github_link})
+Full repo: [ai-workflows](https://github.com/TheRealVincentSordo/ai-workflows)
 
 """
 
     # --- Assemble ------------------------------------------------------------
-    sections: list[str] = []
-
-    # Header
-    sections.append(header)
+    sections: list[str] = [header]
 
     # 1. Today's Top 5 Articles
     if articles_md:
-        sections.append("## 📋 Today's Top 5 AI Workflow Articles\n")
+        sections.append("## Today's Top 5 AI Workflow Articles\n")
         if intro:
             sections.append(intro)
         sections.append(articles_md)
-        sections.append("\n---\n")
+        sections.append("")  # no --- separator between sections
 
-    # 2. Best AI Workflow (with rationale)
-    if pick_without_impl:
-        sections.append("## 🏆 Best AI Workflow\n")
-        if why_section:
-            sections.append(why_section + "\n")
-        sections.append(pick_without_impl)
-        sections.append("")
+    # 2. Best AI Workflow
+    if deep_dive_md or why_wins_md:
+        sections.append("## Best AI Workflow\n")
+        if deep_dive_md:
+            sections.append("### How It Works\n")
+            sections.append(deep_dive_md + "\n")
+        if why_wins_md:
+            sections.append(why_wins_md + "\n")
 
     # 3. Suggested Implementation Stack
     if impl_stack_md:
-        sections.append("### 🛠 Suggested Implementation Stack\n")
-        sections.append(impl_stack_md)
-        sections.append("")
+        sections.append("### Suggested Implementation Stack\n")
+        sections.append(impl_stack_md + "\n")
 
     # 4. Key Takeaways
     if takeaway_md:
-        sections.append("\n---\n\n## 🚀 Key Takeaways\n")
+        sections.append("## Key Takeaways\n")
         sections.append(takeaway_md)
 
     body = "\n".join(sections)
@@ -668,6 +709,12 @@ def build_post_body(
 
     # Final pass: normalize all headings to prevent merging
     body = _normalize_headings(body)
+
+    # Replace all em dashes
+    body = _replace_em_dashes(body)
+
+    # Remove any remaining --- lines (they break Substack heading parsing)
+    body = _strip_horizontal_rules(body)
 
     return body
 
