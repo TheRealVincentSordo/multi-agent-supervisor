@@ -3,38 +3,103 @@
 # daily.sh — Daily AI Workflow Automation
 # ============================================================================
 #
-# Called by the Morning Brief AI Workflows task to commit and push a new
-# workflow subdirectory to the ai-workflows GitHub repo.
+# Called by the Morning Brief AI Workflows task to:
+#   1. Commit & push a new workflow subdirectory to the ai-workflows GitHub repo
+#   2. Optionally publish to Substack if credentials are configured
 #
 # Usage:
-#   ./daily.sh <workflow_slug> <workflow_name> <description>
+#   ./daily.sh <workflow_slug> <workflow_name> <description> [options]
+#
+# Options:
+#   --brief-file <path>     Path to the morning brief Markdown file
+#   --post-title <title>    Substack post title
+#   --post-subtitle <text>  Substack post subtitle
+#   --github-link <url>     Link to the workflow subdirectory
+#   --publish               Publish to Substack (not just draft)
+#   --send                  Send email to subscribers
+#   --substack-dry-run      Test Substack publishing without actual post
 #
 # Example:
 #   ./daily.sh multi-agent-pipeline "Adaptive Multi-Agent Pipeline" \
-#     "Router → Workers → Supervisor → Synthesis pattern"
+#     "Router → Workers → Supervisor → Synthesis pattern" \
+#     --brief-file ../morning-brief-ai-workflows-2026-07-25.md \
+#     --post-title "The Best AI Workflow of the Day: Adaptive Multi-Agent Pipeline" \
+#     --publish --send
 #
 # Prerequisites:
 #   - Git configured with write access to the ai-workflows repo
 #   - Workflow code already written in ./<workflow_slug>/
 #   - Parent README.md already updated with the new entry
+#   - For Substack: .env file with credentials (copy from .env.example)
 #
 # ============================================================================
 
 set -euo pipefail
 
+# --- Parse required positional args ----------------------------------------
 WORKFLOW_SLUG="${1:-}"
 WORKFLOW_NAME="${2:-}"
 WORKFLOW_DESC="${3:-}"
 DATE=$(date +%Y-%m-%d)
 
 if [ -z "$WORKFLOW_SLUG" ] || [ -z "$WORKFLOW_NAME" ]; then
-    echo "Usage: $0 <workflow_slug> <workflow_name> <description>"
+    echo "Usage: $0 <workflow_slug> <workflow_name> <description> [options]"
     echo ""
     echo "Example:"
     echo "  $0 multi-agent-pipeline \"Adaptive Multi-Agent Pipeline\" \\"
-    echo "    \"Router → Workers → Supervisor → Synthesis\""
+    echo "    \"Router → Workers → Supervisor → Synthesis\" \\"
+    echo "    --brief-file ../brief.md --publish"
     exit 1
 fi
+
+# Shift past the positional args so we can parse options
+shift 3
+
+# --- Parse optional args ---------------------------------------------------
+BRIEF_FILE=""
+POST_TITLE=""
+POST_SUBTITLE=""
+GITHUB_LINK=""
+PUBLISH=false
+SEND=false
+SUBSTACK_DRY_RUN=false
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --brief-file)
+            BRIEF_FILE="$2"
+            shift 2
+            ;;
+        --post-title)
+            POST_TITLE="$2"
+            shift 2
+            ;;
+        --post-subtitle)
+            POST_SUBTITLE="$2"
+            shift 2
+            ;;
+        --github-link)
+            GITHUB_LINK="$2"
+            shift 2
+            ;;
+        --publish)
+            PUBLISH=true
+            shift
+            ;;
+        --send)
+            SEND=true
+            shift
+            ;;
+        --substack-dry-run)
+            SUBSTACK_DRY_RUN=true
+            shift
+            ;;
+        *)
+            echo "Unknown option: $1"
+            exit 1
+            ;;
+    esac
+done
 
 echo "============================================"
 echo " AI Workflows — Daily Automation"
@@ -88,9 +153,63 @@ echo "🚀 Pushing to GitHub..."
 
 git push origin main
 
+GITHUB_URL="https://github.com/TheRealVincentSordo/ai-workflows/tree/main/$WORKFLOW_SLUG"
+
+echo ""
+echo "✅ Git push complete: $GITHUB_URL"
+
+# --- 4. Substack publishing (optional) ----------------------------------
+if [ -n "$BRIEF_FILE" ] && [ -f "$BRIEF_FILE" ]; then
+    echo ""
+    echo "============================================"
+    echo " 📰 Substack Publishing"
+    echo "============================================"
+
+    # Check for credentials
+    if [ ! -f ".env" ]; then
+        echo ""
+        echo "⚠️  No .env file found — skipping Substack publish."
+        echo "   To enable: copy .env.example to .env and add your credentials."
+    elif ! command -v python3 &> /dev/null; then
+        echo "❌ python3 not found — skipping Substack publish."
+    else
+        # Build the publish command
+        TITLE="${POST_TITLE:-$WORKFLOW_NAME — Best AI Workflow ($DATE)}"
+        SUBTITLE="${POST_SUBTITLE:-Daily AI Workflow Brief}"
+        LINK="${GITHUB_LINK:-$GITHUB_URL}"
+
+        PUBLISH_CMD=("python3" "substack_publish.py" "$BRIEF_FILE"
+            --title "$TITLE"
+            --github-link "$LINK"
+        )
+
+        [ -n "$SUBTITLE" ] && PUBLISH_CMD+=(--subtitle "$SUBTITLE")
+
+        if [ "$SUBSTACK_DRY_RUN" = true ]; then
+            PUBLISH_CMD+=(--dry-run)
+        elif [ "$PUBLISH" = true ]; then
+            PUBLISH_CMD+=(--publish)
+            [ "$SEND" = true ] && PUBLISH_CMD+=(--send)
+        fi
+
+        echo "   Title:     $TITLE"
+        echo "   Brief:     $BRIEF_FILE"
+        echo "   Link:      $LINK"
+        echo "   Publish:   $PUBLISH"
+        echo "   Send:      $SEND"
+        echo ""
+
+        "${PUBLISH_CMD[@]}" || echo "⚠️  Substack publish returned non-zero — continuing."
+    fi
+elif [ -n "$BRIEF_FILE" ]; then
+    echo ""
+    echo "⚠️  Brief file not found: $BRIEF_FILE — skipping Substack publish."
+fi
+
 echo ""
 echo "============================================"
 echo " ✅ Done!"
 echo ""
-echo " New workflow: https://github.com/TheRealVincentSordo/ai-workflows/tree/main/$WORKFLOW_SLUG"
+echo " Repo:      https://github.com/TheRealVincentSordo/ai-workflows"
+echo " Workflow:  $GITHUB_URL"
 echo "============================================"
