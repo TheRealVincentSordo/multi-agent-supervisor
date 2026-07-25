@@ -87,6 +87,27 @@ def resolve_auth() -> dict:
     sys.exit(1)
 
 
+def extract_brief_date(brief_path: str) -> str:
+    """Extract the date from a morning brief file.
+
+    Looks for the ``**July 24, 2026**`` line near the top of the file.
+    Returns a formatted date string like ``"July 24, 2026"``.
+    Falls back to today's date if parsing fails.
+    """
+    import re
+    try:
+        raw = Path(brief_path).read_text()
+    except (IOError, OSError):
+        return datetime.now().strftime("%B %d, %Y")
+
+    for line in raw.split("\n"):
+        m = re.search(r"\*\*([A-Z][a-z]+ \d{1,2}, \d{4})\*\*", line)
+        if m:
+            return m.group(1)
+
+    return datetime.now().strftime("%B %d, %Y")
+
+
 def strip_frontmatter(markdown: str) -> str:
     """Strip YAML frontmatter / leading metadata from markdown content.
 
@@ -126,20 +147,200 @@ def strip_frontmatter(markdown: str) -> str:
     return "\n".join(lines[start_idx:])
 
 
+def strip_trailer(markdown: str) -> str:
+    """Strip trailing sections that don't make sense in a newsletter.
+
+    Removes everything from a ``## 🚀 Next Step`` heading or
+    ``**Would you like me to create a new task`` line onward.
+    These are CTA prompts for the morning brief user, not newsletter readers.
+    """
+    lines = markdown.split("\n")
+    cut_idx = len(lines)
+
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+
+        # Stop at "Next Step" sections
+        if stripped.startswith("## 🚀 Next Step") or stripped.startswith("## 🚀 Next"):
+            cut_idx = i
+            break
+
+        # Stop at "Would you like me to..." CTAs
+        if "Would you like me to create" in stripped:
+            cut_idx = i
+            break
+
+    if cut_idx < len(lines):
+        # Also strip trailing empty lines after the cut
+        while cut_idx > 0 and lines[cut_idx - 1].strip() == "":
+            cut_idx -= 1
+        return "\n".join(lines[:cut_idx]).rstrip() + "\n"
+
+    return markdown
+
+
+def _convert_tables_to_bullets(markdown: str) -> str:
+    """Convert GFM tables to bullet lists (Substack doesn't support tables).
+
+    Detects pipe-separated table blocks and converts each data row to a
+    ``- **column1** — column2`` bullet.
+    """
+    import re
+
+    lines = markdown.split("\n")
+    result: list[str] = []
+    i = 0
+
+    while i < len(lines):
+        line = lines[i].strip()
+
+        # Detect table: line has pipes, and next line is a separator row
+        if line.startswith("|") and line.endswith("|") and i + 1 < len(lines):
+            next_line = lines[i + 1].strip()
+            if re.match(r"^\|[-\s|:]+\|$", next_line):
+                # This is a header + separator — skip them, convert data rows
+                i += 2
+                while i < len(lines) and lines[i].strip().startswith("|"):
+                    data_line = lines[i].strip()
+                    cells = [c.strip() for c in data_line.split("|")[1:-1]]
+                    if len(cells) >= 2:
+                        # Strip bold markers from cell values for cleaner output
+                        cell1 = re.sub(r"^\*\*(.+?)\*\*$", r"\1", cells[0])
+                        cell2 = re.sub(r"^\*\*(.+?)\*\*$", r"\1", cells[1])
+                        result.append(f"- **{cell1}** — {cell2}")
+                    i += 1
+                continue
+
+        result.append(lines[i])
+        i += 1
+
+    return "\n".join(result)
+
+
+def _fix_bold_links(markdown: str) -> str:
+    """Strip bold markers from around lines that contain markdown links.
+
+    Substack's parser breaks when ``**`` wraps a ``[]()`` link element.
+    Patterns like ``**👉 Code: [text](url)**`` must become
+    ``👉 Code: [text](url)`` to render correctly.
+    """
+    import re
+
+    lines = markdown.split("\n")
+    for idx in range(len(lines)):
+        line = lines[idx]
+        # Only process lines that contain a markdown link
+        if re.search(r"\[.+?\]\(.+?\)", line):
+            stripped = line.strip()
+            # Strip ** from start and end (handle multiple ** pairs)
+            while stripped.startswith("**") and stripped.endswith("**"):
+                inner = stripped[2:-2].strip()
+                if inner == stripped:
+                    break  # no progress — avoid infinite loop
+                stripped = inner
+            lines[idx] = stripped
+    return "\n".join(lines)
+
+
+def _fix_bullet_lists(markdown: str) -> str:
+    """Insert double newlines between consecutive bullet items.
+
+    Substack's ``from_markdown`` crash on multi-line bullet lists
+    (consecutive ``\\n- `` lines). Separating bullets with blank lines
+    makes each one an independent paragraph block, bypassing the bug.
+
+    Also fixes ``text:\\n- bullet`` patterns by adding a blank line
+    before the first bullet after a colon-terminated line.
+    """
+    import re
+
+    lines = markdown.split("\n")
+    result: list[str] = []
+
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        is_bullet = bool(re.match(r"^[-*]\s", stripped))
+
+        if is_bullet and result:
+            # If the previous line was also a bullet, insert blank line
+            prev_stripped = result[-1].strip()
+            prev_is_bullet = bool(re.match(r"^[-*]\s", prev_stripped))
+            # Or if the previous line ends with a colon (text: pattern)
+            prev_is_colon = prev_stripped.endswith(":")
+
+            if prev_is_bullet or prev_is_colon:
+                result.append("")
+
+        result.append(line)
+
+    # Strip trailing blank lines
+    while result and result[-1].strip() == "":
+        result.pop()
+
+    return "\n".join(result)
+
+
+def _ensure_bare_links(markdown: str) -> str:
+    """Append bare URLs after markdown links for Substack compatibility.
+
+    Substack's client-side renderer sometimes fails to make markdown links
+    clickable. This adds a plain URL on the next line after any markdown
+    link so there's always a clickable fallback — but only for GitHub links
+    (to avoid cluttering the post).
+
+    Example:
+        📁 **Code on GitHub:** [url](url)
+
+    becomes:
+        📁 **Code on GitHub:** [url](url)
+        https://github.com/...
+
+    This is invisible in the text unless the markdown link fails to render.
+    """
+    import re
+
+    lines = markdown.split("\n")
+    result: list[str] = []
+
+    for i, line in enumerate(lines):
+        result.append(line)
+
+        # Find all markdown links in this line
+        urls = re.findall(r"\[.+?\]\((https?://[^\)]+)\)", line)
+        for url in urls:
+            # Only append GitHub links as fallback (not cluttering with every link)
+            if "github.com/TheRealVincentSordo/ai-workflows" in url:
+                result.append(f"↳ {url}")
+                break  # one fallback per line is enough
+
+    return "\n".join(result)
+
+
 def build_post_body(markdown_content: str, github_link: str, date_str: str) -> str:
     """Build the final Substack post body from the morning brief content.
 
-    Adds a header with links back to the GitHub repo.
+    Adds a header with links back to the GitHub repo, then applies
+    Substack-specific Markdown fixes (tables → bullets, bold-link cleanup,
+    bullet list spacing, bare-link fallbacks).
     """
     header = f"""*Daily AI Workflow Brief — {date_str}*
 
-> 📁 **Code on GitHub:** [{github_link}]({github_link})
-> 🏗️ **Full repo:** [ai-workflows](https://github.com/TheRealVincentSordo/ai-workflows)
+📁 **Code on GitHub:** [{github_link}]({github_link})
+🏗️ **Full repo:** [ai-workflows](https://github.com/TheRealVincentSordo/ai-workflows)
 
 ---
 
 """
-    return header + "\n" + markdown_content
+
+    body = header + markdown_content
+
+    # Apply Substack compatibility fixes (order matters)
+    body = _convert_tables_to_bullets(body)
+    body = _fix_bold_links(body)
+    body = _fix_bullet_lists(body)
+    body = _ensure_bare_links(body)
+
+    return body
 
 
 def main():
@@ -228,6 +429,7 @@ def main():
     # --- Process content -----------------------------------------------------
     if not args.no_strip:
         markdown_content = strip_frontmatter(markdown_content)
+        markdown_content = strip_trailer(markdown_content)
 
     # --- Resolve tags --------------------------------------------------------
     tags = args.tags
@@ -235,16 +437,22 @@ def main():
         default_tags = os.getenv("SUBSTACK_DEFAULT_TAGS", "")
         tags = [t.strip() for t in default_tags.split(",") if t.strip()]
 
-    # --- Resolve date & slug ------------------------------------------------
-    date_str = datetime.now().strftime("%B %d, %Y")
+    # --- Resolve date from the brief file, not today's clock -----------------
+    date_str = extract_brief_date(args.markdown_file)
+    # --- Resolve slug --------------------------------------------------------
     slug = args.slug or ""
     if not slug:
         # Auto-generate from title: lowercase, replace spaces/special chars with hyphens
         slug = args.title.lower()
         slug = "".join(c if c.isalnum() or c == "-" else "-" for c in slug.replace(" ", "-"))
         slug = "-".join(part for part in slug.split("-") if part)
-        # Add date prefix
-        slug = f"{datetime.now().strftime('%Y-%m-%d')}-{slug[:50]}"
+        # Add date prefix from the brief
+        try:
+            date_obj = datetime.strptime(date_str, "%B %d, %Y")
+            date_prefix = date_obj.strftime("%Y-%m-%d")
+        except ValueError:
+            date_prefix = datetime.now().strftime("%Y-%m-%d")
+        slug = f"{date_prefix}-{slug[:50]}"
 
     # --- Build body with GitHub link -----------------------------------------
     github_link = args.github_link or "https://github.com/TheRealVincentSordo/ai-workflows"
