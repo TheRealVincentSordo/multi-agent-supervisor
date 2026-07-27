@@ -10,6 +10,7 @@ Each subdirectory is a self-contained, runnable implementation of a best-in-clas
 
 | # | Date | Workflow | Description |
 |---|------|----------|-------------|
+| 3 | 2026-07-27 | [✅ **Supervisor with Outcomes Grading**](./supervisor-outcomes/) | Supervisor → Sub-agents → Synthesis → Grade → Revise. Decomposes goals into sub-tasks for parallel specialist sub-agents, synthesizes results, then grades output against a rubric. Self-corrects via targeted revision. Best for quality-critical content, research reports, and analytical deliverables. |
 | 2 | 2026-07-25 | [🚀 **Adaptive Multi-Agent Pipeline**](./multi-agent-pipeline/) | Router → Parallel Workers → Supervisor → Synthesis. Intelligent routing with parallel fan-out across research domains, gap detection, and synthesis. Best for complex research, competitive analysis, and multi-faceted tasks. |
 | 1 | 2026-07-24 | [🔧 **Multi-Agent Supervisor**](./multi-agent-supervisor/) | Planner → Executor → Critic loop. Decomposes goals into structured task graphs, executes sequentially, and self-corrects via critique-driven revision. Best for content generation, code review, and structured task execution. |
 
@@ -58,6 +59,13 @@ ai-workflows/
 │   ├── run.py
 │   ├── requirements.txt
 │   └── README.md
+│
+├── supervisor-outcomes/          ← July 27 pick
+│   ├── config.py                  ← Configuration with rubric support
+│   ├── supervisor.py              ← Core orchestration + grading logic
+│   ├── run.py                     ← CLI entry point
+│   ├── requirements.txt           ← Python dependencies
+│   └── README.md                  ← Workflow-specific docs
 │
 └── ...                            ← More workflows added daily
 ```
@@ -154,8 +162,9 @@ python substack_publish.py brief.md --title "My Post" --publish --send
 
 ## 📚 References
 
-- [Morning Brief: AI Workflows (July 24, 2026)](https://github.com/TheRealVincentSordo/ai-workflows/blob/main/multi-agent-supervisor/README.md)
+- [Morning Brief: AI Workflows (July 27, 2026)](https://github.com/TheRealVincentSordo/ai-workflows/blob/main/supervisor-outcomes/README.md)
 - [Morning Brief: AI Workflows (July 25, 2026)](https://github.com/TheRealVincentSordo/ai-workflows/blob/main/multi-agent-pipeline/README.md)
+- [Morning Brief: AI Workflows (July 24, 2026)](https://github.com/TheRealVincentSordo/ai-workflows/blob/main/multi-agent-supervisor/README.md)
 - [Building Effective Agents — Anthropic](https://www.anthropic.com/engineering/building-effective-agents)
 - [DeepSeek V4 Agentic Token Share — OpenRouter](https://openrouter.ai/blog/insights/deepseek-v4-adoption/)
 - [Multi-Agent AI Architecture in Production — MACGPU](https://macgpu.com/en/blog/2026-0622-multi-agent-ai-architecture-production-guide.html)
