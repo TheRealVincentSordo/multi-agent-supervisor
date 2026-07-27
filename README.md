@@ -85,6 +85,28 @@ New workflows are added automatically via the [Morning Brief AI Workflows](https
 
 See [`daily.sh`](./daily.sh) for the automation script.
 
+Two scheduling layers ensure reliability:
+
+| Layer | Mechanism | Purpose |
+|-------|-----------|---------|
+| **Cowork scheduler** | Platform-level scheduled task, triggered daily | Runs the agent: web search, article analysis, brief generation, workflow code creation |
+| **macOS launchd** | [`com.user.workflow-daily`](https://github.com/TheRealVincentSordo/ai-workflows/blob/main/daily-runner.sh) at 10:00 AM | Safety net: detects if the agent already ran and runs the git+Substack steps |
+
+### The full daily flow
+
+```
+08:00 — Cowork scheduled task triggers the agent
+       ↓
+       Agent searches web, analyzes articles, writes brief + workflow code
+       ↓
+       Agent calls ./daily-runner.sh --brief ... --slug ... --name ...  (git+substack)
+       ↓
+10:00 — launchd runs daily-runner.sh --standalone (safety net — checks if agent ran)
+       ↓
+       If brief exists → runs git push + Substack publish
+       If not → exits silently (agent hasn't run yet)
+```
+
 ---
 
 ## 📰 Substack Newsletter

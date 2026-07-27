@@ -9,3 +9,6 @@ output/
 # Substack credentials — never commit
 .env
 published_workflows.json
+
+# Logs from launchd automation
+logs/
